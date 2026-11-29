@@ -60,6 +60,12 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 [data-act="stretch"] .pose, [data-act="stretch"] #pet3d { animation: act-stretch 1.8s ease-in-out; }
 [data-act="look"] .pose, [data-act="look"] #pet3d { animation: act-look 2s ease-in-out; }
 [data-act="shake"] .pose, [data-act="shake"] #pet3d { animation: act-shake 0.7s linear; }
+@keyframes act-spin { 0% { transform: scaleX(1); } 25% { transform: scaleX(0.05); } 50% { transform: scaleX(-1); } 75% { transform: scaleX(0.05); } 100% { transform: scaleX(1); } }
+@keyframes act-nod { 0%, 100% { transform: translateY(0) rotate(0); } 20%, 60% { transform: translateY(5px) rotate(3deg); } 40%, 80% { transform: translateY(0) rotate(0); } }
+@keyframes act-bow { 0%, 100% { transform: rotate(0) scale(1); } 35%, 65% { transform: rotate(14deg) scale(1, 0.94); } }
+[data-act="spin"] .pose, [data-act="spin"] #pet3d { animation: act-spin 1s ease-in-out; }
+[data-act="nod"] .pose, [data-act="nod"] #pet3d { animation: act-nod 1.2s ease-in-out; }
+[data-act="bow"] .pose, [data-act="bow"] #pet3d { animation: act-bow 1.6s ease-in-out; }
 
 /* فقاعة: الإيموجي جنب راسه من فوق، والكلام فوق راسه في النص (الشباك مفيهوش غير 20px فوق الكاركتر في الحجم الكبير) */
 @keyframes emote { 0% { opacity: 0; transform: translateY(12px) scale(0.5); } 12% { opacity: 1; transform: translateY(0) scale(1.15); } 22%, 80% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(-10px) scale(1); } }
@@ -78,7 +84,10 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .eyes-closed, .only-sleep, .zz, .prop { display: none; }
 .s-sleep .eyes-open, .s-sleep .hide-sleep { display: none; }
 .s-sleep .eyes-closed, .s-sleep .only-sleep, .s-sleep .zz { display: inline; }
-.s-work.prop-desk .prop-desk, .s-work.prop-holo .prop-holo, .s-work.prop-laptop .prop-laptop { display: inline; }
+/* مكتبه (أو لابتوبه أو شاشته) بيظهر وهو بيشتغل، وهو قاعد عليه، وهو نايم عليه */
+:is(.s-work, .s-sit, .s-sleep).prop-desk .prop-desk, :is(.s-work, .s-sit, .s-sleep).prop-holo .prop-holo, :is(.s-work, .s-sit, .s-sleep).prop-laptop .prop-laptop { display: inline; }
+/* قاعد ورا المكتب: نازل شوية */
+.s-sit.prop-desk .rig { transform: translateY(12px); }
 
 .zz { pointer-events: none; filter: drop-shadow(0 0 1.5px #fff); }
 .zz path { fill: none; stroke: #3B6FD9; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; animation: rise 2.4s ease-in-out infinite; }

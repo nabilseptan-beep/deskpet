@@ -48,7 +48,8 @@ const CHAT_W = 380;
 const CHAT_H = 500;
 const SPEED = 110; // بكسل في الثانية
 const GRAVITY = 2400; // بكسل في الثانية²
-const NAP_AFTER_MS = 60 * 1000; // يتمشى دقيقة من غير شغل وبعدين يروح ينام
+const SIT_AFTER_MS = 25 * 1000; // يتمشى شوية من غير شغل وبعدين يروح يقعد على مكتبه
+const NAP_AFTER_MS = 150 * 1000; // وبعد دقيقتين ونص من غير شغل ينام عليه
 const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
 // التشغيل مع فتح ويندوز (نفس القيم في القراية والكتابة). من الفولدر: Electron ومعاه فولدر البرنامج. متسطب: DeskPet.exe لوحده.
 // Electron بيحط علامات التنصيص حوالين المسار بنفسه، واسم القيمة في سجل ويندوز هو الـAppUserModelId (من غيره بتبقى electron.app.Electron).
@@ -145,7 +146,11 @@ function send(extra) {
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
 const night = () => new Date().getHours() < 6; // بالليل بينعس أسرع
 // وهو فاضي: [حركة, فقاعة]
-const FIDGETS = [['stretch', '🥱'], ['dance', '🎵'], ['look', '👀'], ['jump', ''], ['', '☕'], ['', '💭']];
+const FIDGETS = [['stretch', '🥱'], ['dance', '🎵'], ['look', '👀'], ['jump', ''], ['spin', ''], ['bow', ''], ['', '☕'], ['', '💭']];
+// وهو قاعد على مكتبه
+const DESK_FIDGETS = [['nod', '⌨️'], ['', '☕'], ['', '💭'], ['nod', '🎧'], ['look', '📱'], ['', '📖']];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+let chimedHour = new Date().getHours(); // آخر ساعة قال وقتها
 function greeting() {
   const hour = new Date().getHours();
   if (hour < 5) return 'لسه صاحي؟ 🌙';
@@ -216,6 +221,12 @@ function goToWindow(r) {
 }
 
 function tick() {
+  // على راس كل ساعة بيقول الوقت في فقاعة (لو صاحي)
+  const hour = new Date().getHours();
+  if (hour !== chimedHour) {
+    chimedHour = hour;
+    if (state !== 'sleep') send({ emote: `🕒 ${hour % 12 || 12}:00` });
+  }
   if (win.isDestroyed()) return; // البرنامج بيقفل: الشباك اتقفل قبل ما التايمر يقف
   const now = Date.now();
   const dt = (now - lastTick) / 1000;
@@ -249,16 +260,25 @@ function tick() {
       setState(afterArrive);
     }
     place();
+  } else if (state === 'sit') {
+    // قاعد على مكتبه: حاجة صغيرة كل شوية، وبعد المدة ينام عليه (بالليل أسرع)
+    if (now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
+      send({ emote: '🥱' });
+      setState('sleep');
+    } else if (now > idleUntil) {
+      const [act, emote] = pick(DESK_FIDGETS);
+      send({ act, emote });
+      idleUntil = now + 6000 + Math.random() * 6000;
+    }
   } else if (state === 'idle') {
     if (air) {
       // متساب في الهوا من غير شغل: بعد المدة المختارة ينزل ويرجع مكانه (إلا لو بيلي بيكتب في الشات)
       if (settings.returnAfter && now - lastTouch > settings.returnAfter * 1000 && !chatWin.isFocused()) drop(goHome);
     } else if (!chatOpen() && !listening && now > idleUntil) {
-      if (now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
-        send({ emote: '🥱' });
-        walkTo(homeX(), 'sleep');
+      if (now - wakeAt > SIT_AFTER_MS) {
+        walkTo(homeX(), 'sit'); // يرجع يقعد على مكتبه
       } else if (Math.random() < 0.4) {
-        const [act, emote] = FIDGETS[Math.floor(Math.random() * FIDGETS.length)];
+        const [act, emote] = pick(FIDGETS);
         send({ act, emote });
         idleUntil = now + 3000 + Math.random() * 3000;
       } else {
@@ -757,7 +777,11 @@ ipcMain.on('pet:ignore', (_e, ignore) => {
   hovered = !ignore;
   win.setIgnoreMouseEvents(ignore, { forward: true });
 });
-ipcMain.on('pet:click', toggleChat);
+ipcMain.on('pet:click', () => {
+  const asleep = state === 'sleep';
+  toggleChat();
+  if (asleep) send({ act: 'stretch', emote: '🥱' }); // اتصحّى من النوم
+});
 ipcMain.on('pet:menu', showMenu);
 // الماوس قرب منه بعد غياب (near) أو طبطب عليه (pet)
 ipcMain.on('pet:poke', (_e, kind) => {
@@ -765,9 +789,9 @@ ipcMain.on('pet:poke', (_e, kind) => {
   if (now - pokedAt < 5000 || ['held', 'fall', 'go'].includes(state)) return;
   pokedAt = now;
   if (kind === 'pet') {
-    if (state === 'sleep') wake();
+    if (state === 'sleep' || state === 'sit') wake();
     send({ act: 'jump', emote: '❤️' });
-  } else if (state !== 'sleep') { // لو نايم مايصحاش عشان الماوس عدّى جنبه
+  } else if (state !== 'sleep' && state !== 'sit') { // لو نايم أو قاعد بيشتغل مايقومش عشان الماوس عدّى جنبه
     const today = new Date().toDateString();
     send({ act: 'wave', emote: greeted === today ? '👋' : greeting() }); // أول مرة في اليوم بيسلّم
     greeted = today;
@@ -888,7 +912,10 @@ function ask(text, byVoice) {
   });
   wake();
 }
-ipcMain.on('chat:send', (_e, text) => ask(text, false));
+ipcMain.on('chat:send', (_e, text) => {
+  if (!job) send({ act: 'nod', emote: '👍' }); // استلم الطلب
+  ask(text, false);
+});
 
 ipcMain.on('voice:listen', toggleListen);
 ipcMain.on('voice:test', testVoice);

@@ -48,7 +48,7 @@ const Pet3D = (() => {
     const { rig } = m;
     const fly = m.cfg.float;
     const walk = state === 'walk';
-    const work = state === 'work';
+    const work = state === 'work' || state === 'sit'; // قاعد على مكتبه = بيشتغل على خفيف
     const sleep = state === 'sleep';
     const ph = t * 9;
     const swing = walk && !fly ? 0.5 * Math.sin(ph) : 0;
@@ -101,7 +101,7 @@ const Pet3D = (() => {
     let roll = 0;
     if (!m.rig) {
       // مجسم من غير عضم: بيتنطط وهو ماشي ويميل لقدام وهو نايم
-      y = walk ? Math.abs(Math.sin(t * 8)) * 14 : sleep ? 0 : state === 'work' ? Math.abs(Math.sin(t * 12)) * 1.5 : Math.sin(t * 2) * 2;
+      y = walk ? Math.abs(Math.sin(t * 8)) * 14 : sleep ? 0 : state === 'work' || state === 'sit' ? Math.abs(Math.sin(t * 12)) * 1.5 : Math.sin(t * 2) * 2;
       roll = walk ? Math.sin(t * 8) * 0.08 : 0;
       pitch = sleep ? 0.2 + 0.02 * Math.sin(t * 1.5) : 0;
     } else {
