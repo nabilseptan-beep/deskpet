@@ -4,7 +4,7 @@ const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
 const readline = require('readline');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const brain = require('./brain');
 const desk = require('./desktop');
 const voice = require('./voice');
@@ -51,6 +51,9 @@ const GRAVITY = 2400; // بكسل في الثانية²
 const SIT_AFTER_MS = 25 * 1000; // يتمشى شوية من غير شغل وبعدين يروح يقعد على مكتبه
 const NAP_AFTER_MS = 150 * 1000; // وبعد دقيقتين ونص من غير شغل ينام عليه
 const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
+const LOOK_HOTKEY = 'Control+Alt+G'; // "بص على اللي قدامي": بيسمع السؤال، والمساعد بياخد صورة للشاشة الأول
+const LOOK = 'بيلي بيسأل عن اللي ظاهر قدامه على الشاشة دلوقتي: خد screenshot الأول وبعدين رد عليه.\n\n';
+const REPO = 'nabilseptan-beep/deskpet'; // الإصدارات الجديدة بتنزل من هنا
 // التشغيل مع فتح ويندوز (نفس القيم في القراية والكتابة). من الفولدر: Electron ومعاه فولدر البرنامج. متسطب: DeskPet.exe لوحده.
 // Electron بيحط علامات التنصيص حوالين المسار بنفسه، واسم القيمة في سجل ويندوز هو الـAppUserModelId (من غيره بتبقى electron.app.Electron).
 app.setAppUserModelId('com.nabilseptan.deskpet');
@@ -71,6 +74,10 @@ let dir = 1;
 let x = 0;
 let y = 0;
 let vy = 0;
+let vx = 0; // سرعة جانبية لما يترمي
+let fling = { x: 0, y: 0, at: 0, vx: 0, vy: 0 }; // حركة الإيد وهو متشال (عشان الرمية)
+let lookUntil = 0; // لحد الوقت ده الطلب الجاي عن اللي ظاهر على الشاشة
+let update = null; // { version, file } لو فيه إصدار أحدث نزل وجاهز يتسطب
 let air = false; // محطوط في الهوا بعيد عن الأرض
 let targetX = 0;
 let afterArrive = 'idle';
@@ -180,6 +187,7 @@ function wake() {
 // ينزل من الهوا على الأرض وبعدين يعمل then
 function drop(then) {
   vy = 0;
+  vx = 0;
   afterFall = then;
   setState('fall');
 }
@@ -245,6 +253,11 @@ function tick() {
   } else if (state === 'fall') {
     vy += GRAVITY * dt;
     y += vy * dt;
+    x += vx * dt;
+    if (x < minX() || x > maxX()) { // خبط في حافة الشاشة: يرتد
+      x = clampX(x);
+      vx = -vx * 0.5;
+    }
     if (y >= floorY()) {
       y = floorY();
       air = false;
@@ -499,6 +512,43 @@ function askForKey() {
 }
 
 // من زرار المايك أو الاختصار أو القايمة: يبدأ يسمع أو يوقف. من غير مفتاح بيطلبه الأول.
+// "بص على اللي قدامي": الطلب الجاي (بالصوت، أو بالكتابة لو مفيش مفتاح صوت) بيتبعت ومعاه إن المساعد يبص على الشاشة الأول
+function lookAndListen() {
+  lookUntil = Date.now() + 60000;
+  send({ emote: '👀' });
+  if (voiceKey()) return toChat({ type: 'listen' });
+  revealChat();
+  toChat({ type: 'note', text: 'اكتب سؤالك عن اللي قدامك على الشاشة' });
+}
+
+// الكاركتر يروح الشاشة اللي بعدها (لو فيه أكتر من شاشة) ويقف تحت على يمينها
+function nextScreen() {
+  const all = screen.getAllDisplays();
+  const here = screen.getDisplayMatching(win.getBounds()).id;
+  const a = all[(all.findIndex((d) => d.id === here) + 1) % all.length].workArea;
+  go(a.x + a.width - WIN_W - 24, a.y + a.height - WIN_H);
+}
+
+// ---- التحديث: الريبو خاص، فبنسأل ونحمّل عن طريق gh المتسجّل على الجهاز (لو مش موجود مفيش تحديث تلقائي) ----
+const gh = (args) => new Promise((resolve) => {
+  execFile('gh', args, { windowsHide: true, timeout: 900000 }, (error, stdout) => resolve(error ? null : stdout));
+});
+async function checkUpdate() {
+  const out = await gh(['release', 'view', '-R', REPO, '--json', 'tagName']);
+  const version = out && JSON.parse(out).tagName.replace(/^v/, '');
+  if (!version || (update && update.version === version) || version.localeCompare(app.getVersion(), undefined, { numeric: true }) <= 0) return;
+  const dir = path.join(app.getPath('temp'), `deskpet-${version}`);
+  if ((await gh(['release', 'download', `v${version}`, '-R', REPO, '-p', '*.exe', '-D', dir, '--clobber'])) === null) return;
+  update = { version, file: path.join(dir, fs.readdirSync(dir).find((name) => name.endsWith('.exe'))) };
+  revealChat();
+  toChat({ type: 'note', text: `⬆️ إصدار جديد ${version} نزل وجاهز. سطّبه من القايمة ← حدّث للإصدار ${version}` });
+}
+// بيشغّل ملف التثبيت من غير أسئلة، وهو بيقفل البرنامج ويفتح الإصدار الجديد
+function installUpdate() {
+  spawn(update.file, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+  app.quit();
+}
+
 function toggleListen() {
   if (voiceKey()) toChat({ type: 'listen' });
   else askForKey();
@@ -635,6 +685,8 @@ const HELP = `**إزاي تستخدم بيلي**
 • اسحبه بالماوس لأي مكان على الشاشة.
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو كلمة النداء شغالة قولها، استنى النغمة الطالعة، وبعدين قول طلبك.
+• اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
+• اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • الصلاحيات: من القايمة تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
 • الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة.
@@ -666,6 +718,7 @@ function menuTemplate() {
   return [
     { label: chatOpen() ? 'اقفل الشات' : 'افتح الشات', click: toggleChat },
     { label: `كلّمني بالصوت (${HOTKEY.replace('Control', 'Ctrl')})`, click: toggleListen },
+    { label: `بص على اللي قدامي (${LOOK_HOTKEY.replace('Control', 'Ctrl')})`, click: lookAndListen },
     {
       label: 'الصلاحيات',
       submenu: MODES.map(([value, label]) => ({
@@ -710,6 +763,8 @@ function menuTemplate() {
     { label: 'اتمشى', click: () => (air ? drop(stroll) : stroll()) },
     { label: 'نام', click: () => (air ? drop(nap) : nap()) },
     { type: 'separator' },
+    ...(screen.getAllDisplays().length > 1 ? [{ label: 'روح الشاشة التانية', click: nextScreen }] : []),
+    ...(update ? [{ label: `حدّث للإصدار ${update.version}`, click: installUpdate }] : []),
     { label: 'التعليمات', click: showHelp },
     { label: 'About', click: showAbout },
     { label: 'خروج', click: () => app.quit() },
@@ -800,15 +855,27 @@ ipcMain.on('pet:poke', (_e, kind) => {
 ipcMain.on('pet:drag-start', () => {
   chatRight = false;
   dragFrom = { x, y };
+  fling = { x, y, at: Date.now(), vx: 0, vy: 0 };
   setState('held');
   send({ emote: '😮' });
 });
 ipcMain.on('pet:drag-move', (_e, dx, dy) => {
   x = dragFrom.x + dx;
   y = dragFrom.y + dy;
+  const now = Date.now();
+  if (now - fling.at > 20) fling = { x, y, at: now, vx: ((x - fling.x) / (now - fling.at)) * 1000, vy: ((y - fling.y) / (now - fling.at)) * 1000 };
   place();
 });
 ipcMain.on('pet:drag-end', () => {
+  // اتساب والإيد لسه بتتحرك بسرعة = رمية: يطير بسرعتها، يرتد من حواف الشاشة، ويقع
+  if (Date.now() - fling.at < 80 && Math.hypot(fling.vx, fling.vy) > 900) {
+    const cap = (v) => Math.max(-3000, Math.min(3000, v));
+    drop(wake);
+    vx = cap(fling.vx);
+    vy = cap(fling.vy);
+    send({ emote: '😱' });
+    return;
+  }
   x = clampX(x); // مايتسابش بره الشاشة
   air = y < floorY() - 4;
   if (!air) y = floorY(); // اتساب عند الأرض أو تحتها: يقف عليها
@@ -898,11 +965,13 @@ function acknowledge() {
 
 function ask(text, byVoice) {
   if (job) return;
+  const prompt = Date.now() < lookUntil ? LOOK + text : text;
+  lookUntil = 0;
   spoken = byVoice;
   lastText = '';
   const now = new Date();
   job = brain.ask({
-    prompt: text,
+    prompt,
     cwd: settings.cwd,
     mode: settings.mode,
     sessionId,
@@ -973,6 +1042,7 @@ if (!app.requestSingleInstanceLock()) {
           command: process.execPath,
           args: [path.join(__dirname, 'deskpet-mcp.js')],
           env: { ELECTRON_RUN_AS_NODE: '1', DESKPET_PORT: String(permPort), DESKPET_TOKEN: permToken },
+          alwaysLoad: true, // أدواتنا قدام Claude من أول الطلب، من غير خطوة بحث عنها (بتوفر حوالي 3 ثواني في كل طلب بيستخدمها)
         },
       },
     }));
@@ -980,6 +1050,11 @@ if (!app.requestSingleInstanceLock()) {
     if (!fs.existsSync(memoryFile)) fs.writeFileSync(memoryFile, 'ذاكرة بيلي: كل سطر بيبدأ بـ "- " ملاحظة المساعد حافظها عنك. عدّل أو امسح براحتك واحفظ الملف.\n');
     voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
     globalShortcut.register(HOTKEY, toggleListen);
+    globalShortcut.register(LOOK_HOTKEY, lookAndListen);
+    if (app.isPackaged) { // النسخة المتسطبة بس: بعد 20 ثانية من الفتح، وكل 6 ساعات
+      setTimeout(checkUpdate, 20000);
+      setInterval(checkUpdate, 6 * 3600 * 1000);
+    }
     startWake();
     createWindows();
     // أيقونة جنب الساعة: كليك شمال أو يمين عليها بيفتح نفس قايمة الكاركتر

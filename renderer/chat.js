@@ -163,12 +163,12 @@ async function startListening() {
   const wave = new Float32Array(analyser.fftSize);
   const began = Date.now();
   let spoke = 0; // آخر لحظة كان فيها صوت
-  // بيقف لوحده: بعد 1.2 ثانية سكوت من آخر كلام، أو 6 ثواني من غير أي كلام، أو 30 ثانية في المجمل
+  // بيقف لوحده: بعد 0.9 ثانية سكوت من آخر كلام، أو 6 ثواني من غير أي كلام، أو 30 ثانية في المجمل
   const watch = setInterval(() => {
     analyser.getFloatTimeDomainData(wave);
     const now = Date.now();
     if (Math.sqrt(wave.reduce((sum, v) => sum + v * v, 0) / wave.length) > 0.02) spoke = now;
-    if ((spoke ? now - spoke > 1200 : now - began > 6000) || now - began > 30000) rec();
+    if ((spoke ? now - spoke > 900 : now - began > 6000) || now - began > 30000) rec();
   }, 100);
   rec = () => {
     rec = null;

@@ -1,5 +1,5 @@
 // الصوت عن طريق Gemini API (المفتاح من Google AI Studio):
-//   gemini-3.8-flash بيحوّل كلام بيلي لنص، و gemini-3.8-flash-tts بينطق الرد (ده اللي جوجل بترشحه للهجات المحلية).
+//   gemini-3.5-transcribe بيحوّل كلام بيلي لنص، و gemini-3.8-flash-tts بينطق الرد (ده اللي جوجل بترشحه للهجات المحلية).
 // المفتاح بييجي من البرنامج (متخزن مشفّر على الجهاز) ومش بيتكتب في أي لوج.
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -29,9 +29,6 @@ const EGYPTIAN = [
   ['ar-eg-csagent-2', 'ست ٣٦ · ودودة وواضحة'],
 ];
 
-const HEAR = 'Transcribe the speech in this audio exactly as spoken. It is usually Egyptian Arabic, sometimes mixed with English words. ' +
-  'Reply with the transcript only, with no comments. If there is no speech, reply with nothing.';
-
 async function request(key, path, body) {
   const res = await fetch(API + path, {
     method: body ? 'POST' : 'GET',
@@ -54,16 +51,13 @@ const call = async (key, path, body) => (await request(key, path, body)).json();
 // بيتأكد إن المفتاح شغال (من غير ما يصرف من حصة النطق)
 const check = (key) => call(key, '/models?pageSize=1');
 
-// تسجيل صوتي (من المايك webm) → النص اللي اتقال
+// تسجيل صوتي (من المايك webm) → النص اللي اتقال.
+// موديل التفريغ المتخصص أسرع من gemini-3.8-flash بحوالي ثانية ونص في الجملة (متقاس على جهاز بيلي).
+// اللغتين مع بعض: بالمصري بس بيرمي أي جملة إنجليزي، ومعاهم الإنجليزي اللي وسط الكلام بيتكتب زي ما هو.
 async function listen(key, audio, type = 'audio/webm') {
-  const data = await call(key, '/models/gemini-3.8-flash:generateContent', {
-    contents: [{
-      parts: [
-        { text: HEAR },
-        { inline_data: { mime_type: type, data: audio.toString('base64') } },
-      ],
-    }],
-    generationConfig: { temperature: 0 },
+  const data = await call(key, '/models/gemini-3.5-transcribe:generateContent', {
+    contents: [{ parts: [{ inline_data: { mime_type: type, data: audio.toString('base64') } }] }],
+    generationConfig: { audioTranscriptionConfig: { languageCodes: ['ar-EG', 'en-US'] } },
   });
   const parts = (data.candidates && data.candidates[0].content && data.candidates[0].content.parts) || [];
   return parts.map((part) => part.text || '').join('').trim();
