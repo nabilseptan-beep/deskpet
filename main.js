@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut, powerMonitor } = require('electron');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -50,6 +51,8 @@ const SPEED = 110; // بكسل في الثانية
 const GRAVITY = 2400; // بكسل في الثانية²
 const SIT_AFTER_MS = 25 * 1000; // يتمشى شوية من غير شغل وبعدين يروح يقعد على مكتبه
 const NAP_AFTER_MS = 150 * 1000; // وبعد دقيقتين ونص من غير شغل ينام عليه
+// أجهزة بيلي باسم الكمبيوتر: كل نسخة بتعرف منه هي في المكتب ولا البيت (وبيتغير من القايمة ← الجهاز ده)
+const PLACES = { 'nabil-septan': 'المكتب', 'nabil-officepc': 'البيت' };
 const DROP_KEEP_MS = 5 * 60 * 1000; // الملفات المرمية عليه بتفضل معاه لحد أول طلب، ولحد 5 دقايق
 const LIFE_EVERY_MS = 5000; // كل قد إيه بيبص بيلي بيعمل إيه
 const AWAY_AFTER_S = 300; // 5 دقايق من غير ماوس ولا كيبورد = بيلي مش على الجهاز
@@ -124,6 +127,7 @@ let schedule = null; // التنبيهات والمتابعة (tasks.js)، بت�
 let quietUntil = 0; // النداء بيتجاهل لحد الوقت ده + نص ثانية: الكاركتر نفسه بيتكلم، أو النداء لسه مسموع حالاً
 let dropped = { paths: [], until: 0 }; // ملفات بيلي رماها عليه، مستنية الطلب الجاي
 let historyFile = ''; // آخر طلبات بيلي (سطر لكل طلب): ملخص الصبح بيعرف منه كان شغال على إيه
+let layoutsFile = ''; // ترتيبات الشبابيك المحفوظة على الجهاز ده: { الاسم: [شبابيك] }
 
 // حياته مع بيلي: بيبص كل شوية بيلي موجود ولا لأ، وإيه الشباك اللي قدامه
 let lifeAt = 0; // معاد البصة الجاية
@@ -499,7 +503,7 @@ function startToolServer() {
       if (tool === 'remember' || tool === 'forget') return done(memoryTool(tool, args));
       if (['remind', 'watch', 'reminders', 'cancel'].includes(tool)) return done(scheduleTool(tool, args));
       try {
-        done(await screenTool(tool, args));
+        done(tool === 'layout' ? await layoutTool(args) : await screenTool(tool, args));
       } catch (e) {
         done({ content: [{ type: 'text', text: `ماتنفذش: ${e.message}` }], isError: true });
       }
@@ -522,6 +526,113 @@ function askPermission({ tool_name: tool, input }, res, done) {
   revealChat();
   toChat({ type: 'permission', id, tool, input });
   send({ react: true, emote: '❓' });
+}
+
+// ---------- الجهاز، وترتيب الشبابيك ----------
+// الجهاز ده المكتب ولا البيت: اللي بيلي اختاره من القايمة، وإلا من اسم الكمبيوتر
+const site = () => settings.place || PLACES[os.hostname().toLowerCase()] || '';
+
+const layouts = () => (fs.existsSync(layoutsFile) ? JSON.parse(fs.readFileSync(layoutsFile, 'utf8')) : {});
+const BROWSER = /\\(chrome|msedge|brave|firefox|opera|vivaldi)\.exe$/i;
+const appName = (w) => path.win32.basename(w.exe).replace(/\.exe$/i, '') || w.aumid;
+// نفس البرنامج؟ باسم ملفه مش بمساره كله (برامج بتتحدّث في فولدر جديد كل مرة)
+const sameApp = (a, b) => (a.aumid ? a.aumid === b.aumid : path.win32.basename(a.exe).toLowerCase() === path.win32.basename(b.exe).toLowerCase());
+// الكلام من غير تشكيل ولا علامات ولا "يا بيلي": عشان اسم الترتيب يتعرف مكتوب أو مسموع
+const plain = (text) => text.toLowerCase()
+  .replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ')
+  .replace(/(^| )(يا )?(بيلي|billy)(?= |$)/g, ' ')
+  .replace(/ +/g, ' ').trim();
+
+// بيحفظ كل شبابيك البرامج المفتوحة دلوقتي (البرنامج واللي بيتفتح بيه، والمكان والمقاس) باسم
+async function saveLayout(name) {
+  const open = await desk.call({ op: 'windows', full: true });
+  const items = open
+    .filter((w) => !w.min && (w.exe || w.aumid) && !/\\ApplicationFrameHost\.exe$/i.test(w.exe)) // تطبيقات المتجر القديمة مابتتفتحش بمسارها
+    .map((w) => {
+      // المتصفح بيرجع بالصفحة اللي كانت ظاهرة (وبنفس البروفايل)، مش بكل اللي في سطر تشغيله
+      const profile = (/--profile-directory=("[^"]*"|\S+)/.exec(w.args) || [''])[0];
+      const args = BROWSER.test(w.exe) ? `${profile} ${w.url ? `--new-window "${w.url}"` : ''}`.trim() : w.args;
+      return { exe: w.exe, aumid: w.aumid, title: w.title, args, x: w.x, y: w.y, w: w.w, h: w.h, max: w.max };
+    });
+  if (!items.length) throw new Error('مفيش شبابيك برامج مفتوحة');
+  fs.writeFileSync(layoutsFile, JSON.stringify({ ...layouts(), [name]: items }, null, 1));
+  return items;
+}
+
+// بيفتح اللي مقفول من برامج الترتيب، ويحط كل شباك في مكانه. بيرجّع اللي اتحط واللي ماظهرلوش شباك.
+async function openLayout(name) {
+  const items = layouts()[name];
+  const got = new Map(); // شباك الترتيب ← الشباك المفتوح اللي اتاخدله
+  const taken = new Set();
+  const put = (item, w) => desk.call({ op: 'place', hwnd: w.hwnd, x: item.x, y: item.y, w: item.w, h: item.h, max: item.max });
+  // لكل شباك في الترتيب: شباك مفتوح من نفس البرنامج لسه ماتاخدش (ويُفضّل اللي بنفس العنوان)
+  const settle = async () => {
+    const open = await desk.call({ op: 'windows' });
+    for (const item of items) {
+      if (got.has(item)) continue;
+      const free = open.filter((w) => !taken.has(w.hwnd) && sameApp(item, w));
+      const w = free.find((one) => one.title === item.title) || free[0];
+      if (!w) continue;
+      taken.add(w.hwnd);
+      got.set(item, w);
+      await put(item, w);
+    }
+  };
+  await settle();
+  for (const item of items) {
+    if (!got.has(item)) await desk.call({ op: 'launch', exe: item.exe, aumid: item.aumid, args: item.args }).catch(() => {});
+  }
+  for (const end = Date.now() + 25000; got.size < items.length && Date.now() < end;) {
+    await sleep(700);
+    await settle();
+  }
+  await sleep(1500);
+  for (const [item, w] of got) await put(item, w).catch(() => {}); // برامج بترجع لمكانها القديم بعد ما تفتح
+  return { placed: items.filter((item) => got.has(item)), failed: items.filter((item) => !got.has(item)) };
+}
+
+const layoutReport = (name, { placed, failed }) => {
+  const count = placed.length === 1 ? 'شباك واحد في مكانه' : `${placed.length} ${placed.length > 10 || placed.length < 3 ? 'شباك' : 'شبابيك'} في أماكنها`;
+  return `${name.includes('صباح') ? 'صباح النور ☀️ ' : ''}${placed.length ? `${count}.` : 'ولا شباك من الترتيب ظهر.'}${failed.length ? ` ماظهرش شباك لـ: ${failed.map(appName).join('، ')}.` : ''}`;
+};
+
+// بيلي قال اسم ترتيب محفوظ (أو اختاره من القايمة): بيتفتح على طول من غير المساعد، والرد بيظهر (وبيتقال لو الطلب بالصوت) زي رد المساعد
+async function runLayout(name, byVoice) {
+  spoken = byVoice;
+  lastText = '';
+  job = { kill() {} }; // مفيش عملية تتوقف، بس الكاركتر والشات يعرفوا إنه مشغول
+  wake();
+  let text;
+  try {
+    text = layoutReport(name, await openLayout(name));
+  } catch (e) {
+    text = `ماعرفتش أفتح ترتيب «${name}»: ${e.message}`;
+  }
+  onBrainEvent({ type: 'text', text });
+  onBrainEvent({ type: 'done', error: false });
+}
+
+// أداة layout للمساعد: حفظ الترتيب الحالي باسم، فتحه، مسحه، أو عرض الأسماء
+async function layoutTool({ action, name }) {
+  const all = layouts();
+  const key = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (action === 'list') return say(Object.keys(all).map((n) => `${n} (${all[n].length})`).join('\n') || 'مفيش ترتيبات محفوظة على الجهاز ده');
+  if (!key) return say('لازم اسم للترتيب');
+  if (action === 'save') {
+    const items = await saveLayout(key);
+    const auto = !app.isPackaged || app.getLoginItemSettings(LOGIN).openAtLogin;
+    return say(`اتحفظ ترتيب «${key}» (${items.length}):\n${items.map((w) => `- ${appName(w)}: ${w.title}`).join('\n')}\nلما بيلي يقول «${key}» لوحدها هيتفتح في أماكنه على طول.${auto ? '' : '\nوقول لبيلي: البرنامج مش مظبوط يفتح مع الكمبيوتر؛ لو عايزه يفتح لوحده: القايمة ← يشتغل مع فتح الويندوز.'}`);
+  }
+  const found = Object.keys(all).find((n) => plain(n) === plain(key));
+  if (!found) return say(`مفيش ترتيب بالاسم ده. الموجود: ${Object.keys(all).join('، ') || 'ولا واحد'}`);
+  if (action === 'open') return say(layoutReport(found, await openLayout(found)));
+  if (action === 'delete') {
+    delete all[found];
+    fs.writeFileSync(layoutsFile, JSON.stringify(all, null, 1));
+    return say('اتمسح');
+  }
+  return say('action لازم يكون save أو open أو delete أو list');
 }
 
 // ---------- التحكم في الشاشة ----------
@@ -819,6 +930,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
+• ترتيب الشبابيك: افتح برامجك ورتبها وقوله "احفظ الترتيب ده لصباح الخير". بعدها "صباح الخير" لوحدها تفتحهم في أماكنهم (وموجودين في القايمة).
 • ملخص الصبح: مرة في اليوم بيقولك التنبيهات الشغالة وآخر حاجة كنت بتطلبها. بيتقفل من القايمة، وآخر طلباتك محفوظة في history.txt جنب ملف الذاكرة.
 • الصلاحيات: من القايمة تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
@@ -863,6 +975,7 @@ function menuTemplate() {
     },
     { label: 'فولدر الشغل…', click: pickFolder },
     { label: 'الذاكرة…', click: () => shell.openPath(memoryFile) },
+    { label: 'ترتيب الشبابيك', submenu: Object.keys(layouts()).length ? Object.keys(layouts()).map((label) => ({ label, click: () => job || runLayout(label, false) })) : [{ label: 'رتب برامجك وقوله "احفظ الترتيب ده لصباح الخير"', enabled: false }] },
     {
       label: 'التنبيهات والمتابعة',
       submenu: schedule && schedule.list().length
@@ -891,6 +1004,7 @@ function menuTemplate() {
     { label: 'شكل 3D', submenu: skinItems('3d-', [...LOOKS, ...ONLY_3D]) },
     { label: 'الحجم', submenu: setting('size', SIZES) },
     { label: 'يرجع الأرض بعد', submenu: setting('returnAfter', RETURNS) },
+    { label: 'الجهاز ده', submenu: ['المكتب', 'البيت'].map((label) => ({ label, type: 'radio', checked: site() === label, click: () => { settings.place = label; saveSettings(); } })) },
     { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
     { label: 'ملخص الصبح', type: 'checkbox', checked: settings.brief !== false, click: (item) => { settings.brief = item.checked; saveSettings(); } },
     { type: 'separator' },
@@ -1116,6 +1230,9 @@ function ask(text, byVoice, auto = false) {
   let prompt = text;
   if (!auto) {
     fs.appendFileSync(historyFile, `${day(now)} ${clock(now)} | ${text.replace(/\s+/g, ' ').slice(0, 200)}\n`);
+    // اسم ترتيب محفوظ لوحده (زي "صباح الخير"): بيتنفذ على طول من غير المساعد
+    const layout = Object.keys(layouts()).find((name) => plain(name) === plain(text));
+    if (layout) return runLayout(layout, byVoice);
     if (Date.now() < dropped.until) prompt = `بيلي رمى عليك ${dropped.paths.length > 1 ? 'الملفات دي' : 'الملف ده'}:\n${dropped.paths.join('\n')}\n\n${prompt}`;
     if (Date.now() < lookUntil) prompt = LOOK + prompt;
     dropped = { paths: [], until: 0 };
@@ -1129,7 +1246,7 @@ function ask(text, byVoice, auto = false) {
     mode: settings.mode,
     sessionId,
     mcpConfig: mcpConfigFile,
-    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
+    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالجهاز ده: ${site() || 'مش محدد (بيتحدد من القايمة ← الجهاز ده)'} (اسم الكمبيوتر ${os.hostname()})\n\nترتيبات الشبابيك المحفوظة على الجهاز ده: ${Object.keys(layouts()).join('، ') || '(مفيش)'}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
     onEvent: onBrainEvent,
   });
   wake();
@@ -1222,6 +1339,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!fs.existsSync(memoryFile)) fs.writeFileSync(memoryFile, 'ذاكرة بيلي: كل سطر بيبدأ بـ "- " ملاحظة المساعد حافظها عنك. عدّل أو امسح براحتك واحفظ الملف.\n');
     voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
     historyFile = path.join(app.getPath('userData'), 'history.txt');
+    layoutsFile = path.join(app.getPath('userData'), 'layouts.json');
     globalShortcut.register(HOTKEY, toggleListen);
     globalShortcut.register(LOOK_HOTKEY, lookAndListen);
     if (app.isPackaged) { // النسخة المتسطبة بس: بعد 20 ثانية من الفتح، وكل 6 ساعات

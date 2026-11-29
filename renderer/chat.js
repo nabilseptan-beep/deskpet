@@ -27,10 +27,11 @@ const TOOLS = {
   mcp__deskpet__cancel: 'لغى تنبيه',
   mcp__deskpet__remember: 'حفظ في الذاكرة',
   mcp__deskpet__forget: 'مسح من الذاكرة',
+  mcp__deskpet__layout: 'ترتيب الشبابيك',
 };
 const toolName = (name) => TOOLS[name] || esc(name);
 // أهم حاجة في مدخلات الأداة: الأمر أو الملف أو الرابط أو اللي هيتكتب
-const what = (i) => i.command || i.file_path || i.pattern || i.url || i.query || i.target || i.text || i.keys || i.note || '';
+const what = (i) => i.command || i.file_path || i.pattern || i.url || i.query || i.target || i.text || i.keys || i.note || i.name || '';
 
 function esc(s) {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

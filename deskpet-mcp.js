@@ -2,6 +2,7 @@
 //   ask          طلب إذن (--permission-prompt-tool): البرنامج بيعرض كارت "اسمح / ارفض" في الشات
 //   remember/forget  ذاكرة المساعد عن بيلي (ملف في البرنامج)
 //   remind/watch/reminders/cancel  التنبيهات والمتابعة
+//   layout       حفظ ترتيب الشبابيك المفتوحة باسم وفتحه تاني
 //   باقي الأدوات  التحكم في الشاشة: فتح برنامج، صورة، ماوس، كيبورد
 // التنفيذ كله في البرنامج (main.js)؛ هنا تعريف الأدوات وتحويل النداء بس.
 const http = require('http');
@@ -29,6 +30,10 @@ const TOOLS = [
   tool('forget',
     'Delete from your memory every note that contains this text. Use it when the user says to forget something, and before saving the new version of a note that changed.',
     { note: { type: 'string' } }, ['note']),
+  tool('layout',
+    'Save or restore an arrangement of the user\'s open program windows on this computer. action "save": remember every open window (its program, position and size, and the page showing in each browser window) under name; use it when he has arranged his programs and says to save the arrangement, with the word he chose as the name (e.g. "صباح الخير"), then tell him what was saved. action "open": reopen the programs of that arrangement that are closed and put every window back in its place. action "delete" removes it, "list" shows the saved names. When the user says a saved name on its own, the app restores it by itself without asking you.',
+    { action: { type: 'string', enum: ['save', 'open', 'delete', 'list'] }, name: { type: 'string' }, why },
+    ['action', 'why']),
   tool('open',
     'Open an app, website or file on the user\'s Windows desktop, e.g. "chrome", "notepad", "calc", "https://youtube.com", "C:\\Users\\Pc\\Desktop\\report.xlsx". The on-screen character walks to the window that opens. Use this instead of Bash whenever the user asks to open something.',
     { target: { type: 'string' }, args: { type: 'string', description: 'Optional command-line arguments, e.g. a URL for a browser' }, why },

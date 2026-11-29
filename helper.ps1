@@ -36,6 +36,15 @@ public static class Desk {
   [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
 
   static uint appPid;
 
@@ -46,7 +55,12 @@ public static class Desk {
 
   // شباك برنامج عادي ظاهر، ومش من شبابيك الكاركتر
   public static bool Usable(IntPtr h) {
-    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+    return Listed(h) && !IsIconic(h);
+  }
+
+  // زي Usable بس المتصغّر في شريط المهام محسوب
+  static bool Listed(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h)) return false;
     uint pid;
     GetWindowThreadProcessId(h, out pid);
     if (pid == appPid) return false;
@@ -138,6 +152,48 @@ public static class Desk {
       Thread.Sleep(8);
     }
   }
+  // ---- ترتيب الشبابيك ----
+  // كل شبابيك البرامج (من فوق لتحت)، من غير سطح المكتب والحوارات التابعة لشباك تاني
+  public static long[] Windows() {
+    var found = new System.Collections.Generic.List<long>();
+    EnumWindows((h, l) => {
+      if (!Listed(h) || GetWindow(h, 4) != IntPtr.Zero) return true; // 4 = GW_OWNER
+      var name = new StringBuilder(64);
+      GetClassName(h, name, 64);
+      if (name.ToString() != "Progman" && name.ToString() != "WorkerW") found.Add(h.ToInt64());
+      return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
+
+  // المكان والمقاس الخام (بالإطار الشفاف، زي ما SetWindowPos بياخدهم)، ومكبّر ولا لأ، ومتصغّر ولا لأ
+  public static int[] Raw(IntPtr h) {
+    RECT r;
+    GetWindowRect(h, out r);
+    return new[] { r.L, r.T, r.R - r.L, r.B - r.T, IsZoomed(h) ? 1 : 0, IsIconic(h) ? 1 : 0 };
+  }
+
+  public static void Place(IntPtr h, int x, int y, int w, int height, bool max) {
+    ShowWindow(h, 9); // SW_RESTORE: يرجع من التكبير أو التصغير
+    SetWindowPos(h, IntPtr.Zero, x, y, w, height, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
+    if (max) ShowWindow(h, 3); // SW_MAXIMIZE على الشاشة اللي اتحط فيها
+  }
+
+  // مسار برنامج الشباك، ورقم تطبيق المتجر لو هو منهم (ده بيتفتح برقمه مش بمساره)
+  public static string[] App(IntPtr h) {
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    IntPtr p = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if (p == IntPtr.Zero) return new[] { "", "", pid.ToString() };
+    var path = new StringBuilder(1024);
+    uint size = 1024;
+    QueryFullProcessImageName(p, 0, path, ref size);
+    var id = new StringBuilder(256);
+    uint length = 256;
+    int failed = GetApplicationUserModelId(p, ref length, id);
+    CloseHandle(p);
+    return new[] { path.ToString(), failed == 0 ? id.ToString() : "", pid.ToString() };
+  }
 }
 '@
 
@@ -149,6 +205,42 @@ function Describe($h) {
   @{ hwnd = $h.ToInt64(); x = $b[0]; y = $b[1]; w = $b[2]; h = $b[3]; title = [Desk]::Title($h) }
 }
 
+# عنوان الصفحة الظاهرة في شباك متصفح (من خانة العنوان)، أو فاضي
+function Url($h) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+    $isEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $edit = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $isEdit)
+    $v = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if ($v -and $v -notmatch '\s') { if ($v -match '^[a-z][a-z0-9+.-]*:') { return $v } else { return "https://$v" } }
+  } catch {}
+  ''
+}
+
+# شبابيك البرامج المفتوحة. full = معاها اللي بيتفتح بيه كل برنامج (ملف، فولدر، صفحة المتصفح)، وده أبطأ
+function Windows($full) {
+  $lines = @{}
+  $folders = @{}
+  if ($full) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Get-CimInstance Win32_Process -Property ProcessId, CommandLine | ForEach-Object { $lines["$($_.ProcessId)"] = $_.CommandLine }
+    foreach ($f in (New-Object -ComObject Shell.Application).Windows()) { try { $folders["$($f.HWND)"] = $f.Document.Folder.Self.Path } catch {} }
+  }
+  @(foreach ($id in [Desk]::Windows()) {
+    $h = [IntPtr]$id
+    $app = [Desk]::App($h)
+    $raw = [Desk]::Raw($h)
+    $w = @{ hwnd = $id; exe = $app[0]; aumid = $app[1]; title = [Desk]::Title($h); x = $raw[0]; y = $raw[1]; w = $raw[2]; h = $raw[3]; max = [bool]$raw[4]; min = [bool]$raw[5] }
+    if ($full) {
+      # اللي بعد اسم البرنامج في سطر تشغيله
+      $w.args = if ("$($lines[$app[2]])" -match '^\s*(?:"[^"]*"|\S+)\s+(.+)$') { $Matches[1].Trim() } else { '' }
+      if ($folders["$id"]) { $w.args = '"' + $folders["$id"] + '"' }
+      $w.url = if ($app[0] -match '\\(chrome|msedge|brave|firefox|opera|vivaldi)\.exe$') { Url $h } else { '' }
+    }
+    $w
+  })
+}
+
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   try {
     $c = $line | ConvertFrom-Json
@@ -158,6 +250,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'focus' { $h = [Desk]::Target(); [Desk]::Focus($h); $r = Describe $h }
       'window' { $h = [IntPtr][int64]$c.hwnd; if ([Desk]::Usable($h)) { $r = Describe $h } }
       'open' { if ($c.args) { Start-Process $c.target -ArgumentList $c.args } else { Start-Process $c.target } }
+      'windows' { $r = @(Windows ([bool]$c.full)) }
+      'place' { [Desk]::Place([IntPtr][int64]$c.hwnd, $c.x, $c.y, $c.w, $c.h, [bool]$c.max) }
+      'launch' { if ($c.aumid) { Start-Process explorer.exe "shell:AppsFolder\$($c.aumid)" } elseif ($c.args) { Start-Process $c.exe -ArgumentList $c.args } else { Start-Process $c.exe } }
       'click' { [Desk]::Click($c.x, $c.y, [bool]$c.right, [bool]$c.double) }
       'scroll' { [Desk]::Scroll($c.x, $c.y, $c.amount) }
       'keys' { [Desk]::Keys([int[]]$c.vks) }
@@ -168,5 +263,5 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   } catch {
     $out = @{ ok = $false; error = $_.Exception.Message }
   }
-  [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress))
+  [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress -Depth 4))
 }
