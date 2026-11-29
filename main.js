@@ -1,0 +1,1009 @@
+const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const crypto = require('crypto');
+const readline = require('readline');
+const { spawn } = require('child_process');
+const brain = require('./brain');
+const desk = require('./desktop');
+const voice = require('./voice');
+const tasks = require('./tasks');
+
+// كل شكل له نسخة كرتون (id) ونسخة 3D (3d-id)
+const LOOKS = [
+  ['casual', 'كاجوال'],
+  ['fedora', 'الفيدورا'],
+  ['boss', 'المدير'],
+  ['genie', 'الجني'],
+  ['mini', 'راس بيلي'],
+  ['astro', 'رائد فضاء'],
+];
+// أشكال موجودة 3D بس
+const ONLY_3D = [
+  ['zeus', 'زيوس'],
+  ['thor', 'ثور'],
+];
+const SIZES = [
+  ['small', 'صغير', 0.5],
+  ['medium', 'وسط', 0.75],
+  ['large', 'كبير', 1],
+];
+// مستويات الصلاحيات = أوضاع الصلاحيات بتاعة Claude Code
+const MODES = [
+  ['default', 'يسألني قبل أي تعديل أو أمر'],
+  ['acceptEdits', 'يعدّل الملفات لوحده، ويسأل على الأوامر'],
+  ['bypassPermissions', 'كل الصلاحيات من غير ما يسأل'],
+];
+// بعد قد إيه يرجع الأرض لو متساب في الهوا من غير شغل (بالثواني، 0 = ما يرجعش)
+const RETURNS = [
+  [30, '30 ثانية'],
+  [60, 'دقيقة'],
+  [300, '5 دقايق'],
+  [0, 'ما يرجعش'],
+];
+const WIN_W = 260;
+const WIN_H = 320;
+const CHAT_W = 380;
+const CHAT_H = 500;
+const SPEED = 110; // بكسل في الثانية
+const GRAVITY = 2400; // بكسل في الثانية²
+const NAP_AFTER_MS = 60 * 1000; // يتمشى دقيقة من غير شغل وبعدين يروح ينام
+const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
+// التشغيل مع فتح ويندوز (نفس القيم في القراية والكتابة). من الفولدر: Electron ومعاه فولدر البرنامج. متسطب: DeskPet.exe لوحده.
+// Electron بيحط علامات التنصيص حوالين المسار بنفسه، واسم القيمة في سجل ويندوز هو الـAppUserModelId (من غيره بتبقى electron.app.Electron).
+app.setAppUserModelId('com.nabilseptan.deskpet');
+const LOGIN = { path: process.execPath, args: app.isPackaged ? [] : [__dirname] };
+// كلمة النداء: محرك ويندوز بيسمعها بالإنجليزي، فلازم تتكتب بحروف إنجليزي (أكتر من صيغة بينهم |).
+// beely = "بيلي" بالنطق العربي؛ من غيرها المحرك بيفوّت نص المرات لما الكلمة تتقال بلكنة.
+const WAKES = [['', 'مقفولة'], ['jarvis', 'Jarvis'], ['computer', 'Computer'], ['billy|ya billy|hey billy|beely|ya beely', 'بيلي / Billy']];
+const SELFTEST = process.argv.includes('--selftest');
+
+let win;
+let chatWin;
+let settings = { skin: 'casual', size: 'medium', mode: 'default', cwd: '', returnAfter: 30, voice: 'ar-eg-techagent-12', wake: '' };
+let settingsFile;
+
+// حالة الكاركتر: idle | walk | work | sleep | held (متشال بالماوس) | fall (نازل على الأرض) | go (رايح لمكان شغل على الشاشة)
+let state = 'idle';
+let dir = 1;
+let x = 0;
+let y = 0;
+let vy = 0;
+let air = false; // محطوط في الهوا بعيد عن الأرض
+let targetX = 0;
+let afterArrive = 'idle';
+let idleUntil = 0;
+let wakeAt = Date.now();
+let lastTouch = Date.now(); // آخر مرة اتلمس أو اتكلم أو خلّص شغل
+let hovered = false;
+let dragFrom = null; // مكان الشباك لحظة ما اتمسك
+let afterFall = wake; // بيتنفذ أول ما يلمس الأرض
+let goal = null; // المشوار الحالي في حالة go: منين ولفين وفي قد إيه
+let chatRight = false; // الشات على يمين الكاركتر (لما بيقف على يمين نقطة هيدوس عليها) بدل شماله
+let quitting = false;
+let lastTick = Date.now();
+let timer;
+
+// المخ والصلاحيات
+let job = null; // عملية Claude Code الشغالة دلوقتي
+let sessionId = null;
+let mcpConfigFile;
+let permPort = 0;
+const permToken = crypto.randomUUID();
+const pending = new Map(); // طلبات إذن مستنية رد: id → answer(allow)
+let permSeq = 0;
+
+// الصوت
+let voiceKeyFile; // مفتاح Gemini، متخزن مشفّر
+let listening = false; // المايك شغال
+let spoken = false; // الطلب الحالي جه بالصوت، فالرد النهائي يتنطق
+let lastText = ''; // آخر كلام قاله المساعد في الطلب الحالي
+let waker = null; // عملية wake.ps1 اللي بتسمع كلمة النداء
+let tray = null; // الأيقونة اللي جنب الساعة
+let memoryFile = ''; // ذاكرة المساعد عن بيلي (ملف نصي بيلي يقدر يفتحه ويعدّله)
+let pokedAt = 0; // آخر مرة رد على الماوس
+let greeted = ''; // اليوم اللي سلّم فيه على بيلي
+let schedule = null; // التنبيهات والمتابعة (tasks.js)، بتبدأ لما الشات يجهز
+let quietUntil = 0; // النداء بيتجاهل لحد الوقت ده + نص ثانية: الكاركتر نفسه بيتكلم، أو النداء لسه مسموع حالاً
+
+function loadSettings() {
+  settingsFile = path.join(app.getPath('userData'), 'settings.json');
+  try {
+    Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile, 'utf8')));
+  } catch {
+    // أول تشغيل: مفيش ملف إعدادات لسه
+  }
+  if (!settings.cwd) settings.cwd = app.getPath('home');
+}
+
+function saveSettings() {
+  fs.writeFileSync(settingsFile, JSON.stringify(settings));
+}
+
+// الشاشة اللي الكاركتر عليها دلوقتي (ممكن يتشال لشاشة تانية)
+const area = () => (win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).workArea;
+const floorY = () => area().y + area().height - WIN_H;
+const minX = () => area().x;
+const maxX = () => area().x + area().width - WIN_W;
+const homeX = () => maxX() - 24;
+const clampX = (v) => Math.max(minX(), Math.min(maxX(), v));
+const scale = () => SIZES.find((s) => s[0] === settings.size)[2];
+const chatOpen = () => !chatWin.isDestroyed() && chatWin.isVisible();
+// setBounds بمقاس ثابت: setPosition المتكرر بيكبّر الشباك لما تكبير الشاشة مش 100%
+const place = () => {
+  win.setBounds({ x: Math.round(x), y: Math.round(y), width: WIN_W, height: WIN_H });
+  if (chatOpen()) positionChat(); // الشات ماشي معاه
+};
+
+function send(extra) {
+  if (!win || win.isDestroyed()) return;
+  // وهو رايح لمكان (go) بيترسم ماشي
+  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: y < floorY() - 4, listening, ...extra });
+}
+
+// ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
+const night = () => new Date().getHours() < 6; // بالليل بينعس أسرع
+// وهو فاضي: [حركة, فقاعة]
+const FIDGETS = [['stretch', '🥱'], ['dance', '🎵'], ['look', '👀'], ['jump', ''], ['', '☕'], ['', '💭']];
+function greeting() {
+  const hour = new Date().getHours();
+  if (hour < 5) return 'لسه صاحي؟ 🌙';
+  if (hour < 12) return 'صباح الخير ☀️';
+  return hour < 18 ? 'أهلاً يا بيلي 👋' : 'مساء الخير 🌙';
+}
+
+function setState(next) {
+  state = next;
+  if (next === 'idle') idleUntil = Date.now() + 2000 + Math.random() * 4000;
+  send();
+}
+
+function walkTo(tx, then) {
+  targetX = clampX(tx);
+  afterArrive = then;
+  if (Math.abs(targetX - x) < 2) return setState(then);
+  dir = targetX > x ? 1 : -1;
+  setState('walk');
+}
+
+function wake() {
+  wakeAt = lastTouch = Date.now();
+  setState(job ? 'work' : 'idle');
+}
+
+// ينزل من الهوا على الأرض وبعدين يعمل then
+function drop(then) {
+  vy = 0;
+  afterFall = then;
+  setState('fall');
+}
+
+function goHome() {
+  chatRight = false;
+  wake();
+  walkTo(homeX(), 'idle');
+}
+
+// يروح بسرعة لمكان على الشاشة (حتى لو في الهوا). بيرجّع مدة المشوار بالملّي ثانية.
+function go(tx, ty, right = false) {
+  chatRight = right;
+  const dist = Math.hypot(tx - x, ty - y);
+  if (dist < 8) return 0;
+  goal = { x0: x, y0: y, x1: tx, y1: ty, t0: Date.now(), ms: Math.max(150, Math.min(700, dist / 2.5)) };
+  dir = tx > x ? 1 : -1;
+  setState('go');
+  return goal.ms;
+}
+
+// يقف جنب نقطة من غير ما يغطيها: على يمينها لو فيه مكان له وللشات، وإلا على شمالها
+function goBeside(p) {
+  const a = screen.getDisplayNearestPoint(p).workArea;
+  const right = p.x + 20 + WIN_W + CHAT_W - 40 <= a.x + a.width;
+  const s = scale();
+  // النقطة قصاد نص جسمه، وهو كله جوه الشاشة
+  const ty = Math.max(a.y - WIN_H + 300 * s, Math.min(a.y + a.height - WIN_H, p.y - WIN_H + 150 * s));
+  return go(right ? p.x + 20 : p.x - 20 - WIN_W, ty, right);
+}
+
+// يقف على الأرض جنب شباك: بره على يمينه، أو على شماله، أو جواه عند الركن لو مالي الشاشة
+function goToWindow(r) {
+  const a = screen.getDisplayMatching(r).workArea;
+  let tx = r.x + r.width;
+  if (tx + WIN_W > a.x + a.width) tx = r.x - WIN_W;
+  if (tx < a.x) tx = r.x + r.width - WIN_W;
+  return go(Math.max(a.x, Math.min(a.x + a.width - WIN_W, tx)), a.y + a.height - WIN_H);
+}
+
+function tick() {
+  if (win.isDestroyed()) return; // البرنامج بيقفل: الشباك اتقفل قبل ما التايمر يقف
+  const now = Date.now();
+  const dt = (now - lastTick) / 1000;
+  lastTick = now;
+
+  if (state === 'go') {
+    const t = Math.min(1, (now - goal.t0) / goal.ms);
+    const ease = 1 - (1 - t) ** 2; // بيهدّي وهو بيوصل
+    x = goal.x0 + (goal.x1 - goal.x0) * ease;
+    y = goal.y0 + (goal.y1 - goal.y0) * ease;
+    place();
+    if (t === 1) {
+      air = y < floorY() - 4;
+      wake();
+    }
+  } else if (state === 'fall') {
+    vy += GRAVITY * dt;
+    y += vy * dt;
+    if (y >= floorY()) {
+      y = floorY();
+      air = false;
+      const hard = vy > 1200; // وقع من فوق
+      afterFall();
+      if (hard) send({ act: 'shake', emote: '💫' });
+    }
+    place();
+  } else if (state === 'walk' && !hovered) {
+    x += dir * SPEED * dt;
+    if ((dir > 0 && x >= targetX) || (dir < 0 && x <= targetX)) {
+      x = targetX;
+      setState(afterArrive);
+    }
+    place();
+  } else if (state === 'idle') {
+    if (air) {
+      // متساب في الهوا من غير شغل: بعد المدة المختارة ينزل ويرجع مكانه (إلا لو بيلي بيكتب في الشات)
+      if (settings.returnAfter && now - lastTouch > settings.returnAfter * 1000 && !chatWin.isFocused()) drop(goHome);
+    } else if (!chatOpen() && !listening && now > idleUntil) {
+      if (now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
+        send({ emote: '🥱' });
+        walkTo(homeX(), 'sleep');
+      } else if (Math.random() < 0.4) {
+        const [act, emote] = FIDGETS[Math.floor(Math.random() * FIDGETS.length)];
+        send({ act, emote });
+        idleUntil = now + 3000 + Math.random() * 3000;
+      } else {
+        walkTo(x + (Math.random() * 1200 - 600), 'idle');
+      }
+    }
+  }
+}
+
+// ---------- الشات ----------
+
+// الشات على شمال الكاركتر. بيبقى على يمينه لو chatRight وفيه مكان، أو لو الشمال مفيهوش مكان.
+function positionChat() {
+  const a = area();
+  const left = x - CHAT_W + 40;
+  const right = x + WIN_W - 40;
+  const cx = (chatRight && right + CHAT_W <= a.x + a.width) || left < a.x ? right : left;
+  const cy = Math.max(a.y, Math.min(a.y + a.height - CHAT_H, y + WIN_H - CHAT_H));
+  chatWin.setPosition(Math.round(cx), Math.round(cy));
+}
+
+const toChat = (ev) => chatWin.isDestroyed() || chatWin.webContents.send('chat', ev);
+const chatConfig = () => toChat({
+  type: 'config',
+  mode: MODES.find((m) => m[0] === settings.mode)[1],
+  cwd: settings.cwd,
+});
+
+// يظهر الشات من غير ما ياخد الكيبورد من البرنامج اللي بيلي شغال عليه
+function revealChat() {
+  if (chatOpen()) return;
+  positionChat();
+  chatWin.showInactive();
+}
+
+function toggleChat() {
+  if (chatOpen()) return chatWin.hide();
+  if (state === 'walk' || state === 'sleep') wake();
+  positionChat();
+  chatWin.show();
+}
+
+function onBrainEvent(ev) {
+  if (ev.type === 'session') sessionId = ev.id;
+  if (ev.type === 'text') lastText = ev.text;
+  if (ev.type === 'done') {
+    job = null;
+    if (spoken && !ev.error) speakOut(lastText); // نطق واحد للرد النهائي (حصة النطق اليومية محدودة)
+    for (const answer of [...pending.values()]) answer(false);
+    if (state !== 'go') wake(); // لو لسه في مشوار، هيصحى لما يوصل
+    send(ev.error ? { act: 'shake', emote: '😵' } : { act: 'jump', emote: '✅' }); // بيفرح لما يخلص وبيزعل لما يفشل
+  }
+  toChat(ev);
+}
+
+function newConversation() {
+  sessionId = null;
+  toChat({ type: 'reset' });
+}
+
+// deskpet-mcp.js (اللي Claude Code بيشغّله) بيبعتلنا هنا كل نداء: طلب إذن (ask) أو أداة من أدوات الشاشة.
+function startToolServer() {
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'POST' || req.headers['x-deskpet'] !== permToken) {
+      res.writeHead(403).end();
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', async () => {
+      const { tool, args } = JSON.parse(body);
+      const done = (result) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+      if (tool === 'ask') return askPermission(args, res, done);
+      if (tool === 'remember' || tool === 'forget') return done(memoryTool(tool, args));
+      if (['remind', 'watch', 'reminders', 'cancel'].includes(tool)) return done(scheduleTool(tool, args));
+      try {
+        done(await screenTool(tool, args));
+      } catch (e) {
+        done({ content: [{ type: 'text', text: `ماتنفذش: ${e.message}` }], isError: true });
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
+// أداة محتاجة إذن: بنعرض كارت في الشات ونستنى بيلي يدوس اسمح أو ارفض
+function askPermission({ tool_name: tool, input }, res, done) {
+  const id = ++permSeq;
+  const close = () => pending.delete(id) && toChat({ type: 'permission-done', id });
+  pending.set(id, (allow) => {
+    close();
+    done(say(JSON.stringify(allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'المستخدم رفض العملية دي' })));
+  });
+  res.on('close', close); // اللي بيسأل اتقفل قبل ما نرد
+  revealChat();
+  toChat({ type: 'permission', id, tool, input });
+  send({ react: true, emote: '❓' });
+}
+
+// ---------- التحكم في الشاشة ----------
+// الأدوات اللي Claude Code بيستخدمها عشان يشتغل على الشاشة. الكاركتر بيروح لمكان الشغل الأول.
+
+const VK = {
+  ctrl: 0x11, control: 0x11, shift: 0x10, alt: 0x12, win: 0x5b,
+  enter: 0x0d, tab: 0x09, esc: 0x1b, escape: 0x1b, space: 0x20, backspace: 0x08, delete: 0x2e, insert: 0x2d,
+  home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22, left: 0x25, up: 0x26, right: 0x27, down: 0x28,
+  volume_mute: 0xad, volume_down: 0xae, volume_up: 0xaf,
+  media_next: 0xb0, media_prev: 0xb1, media_stop: 0xb2, media_play_pause: 0xb3,
+};
+const isMediaKey = (vk) => vk >= 0xad && vk <= 0xb3; // شغالة من أي مكان، مش محتاجة شباك قدام
+
+// "ctrl+shift+t" → أكواد الأزرار بتاعة ويندوز
+function keyCodes(keys) {
+  return keys.toLowerCase().split('+').map((part) => {
+    const name = part.trim();
+    if (VK[name]) return VK[name];
+    if (/^f([1-9]|1[0-2])$/.test(name)) return 0x6f + Number(name.slice(1));
+    if (/^[a-z0-9]$/.test(name)) return name.toUpperCase().charCodeAt(0);
+    throw new Error(`زرار مش معروف: ${name}`);
+  });
+}
+
+let shot = null; // آخر screenshot: مكانه على الشاشة ونسبة تصغيره، عشان نحوّل إحداثيات click و scroll
+const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
+const say = (text) => ({ content: [{ type: 'text', text }] });
+// المساعد بيتكلم بالبكسل الحقيقي، وElectron بمقاس الشاشة بعد التكبير
+const windowRect = (t) => screen.screenToDipRect(null, { x: t.x, y: t.y, width: t.w, height: t.h });
+
+// يروح للشباك اللي هيشتغل عليه، إلا لو هو أصلاً عنده
+function visit(t) {
+  const r = windowRect(t);
+  const cx = x + WIN_W / 2;
+  if (cx < r.x - WIN_W || cx > r.x + r.width + WIN_W) goToWindow(r);
+}
+
+async function screenshot() {
+  const t = await desk.call({ op: 'target' });
+  visit(t);
+  const r = windowRect(t);
+  const display = screen.getDisplayMatching(r);
+  const b = display.bounds;
+  // الجزء الظاهر من الشباك على الشاشة
+  const x0 = Math.max(r.x, b.x);
+  const y0 = Math.max(r.y, b.y);
+  const w = Math.min(r.x + r.width, b.x + b.width) - x0;
+  const h = Math.min(r.y + r.height, b.y + b.height) - y0;
+  // الكاركتر والشات مايظهروش في الصورة
+  win.setContentProtection(true);
+  chatWin.setContentProtection(true);
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: Math.round(b.width * display.scaleFactor), height: Math.round(b.height * display.scaleFactor) },
+  });
+  win.setContentProtection(false);
+  chatWin.setContentProtection(false);
+  const full = (sources.find((src) => src.display_id === String(display.id)) || sources[0]).thumbnail;
+  const f = full.getSize().width / b.width;
+  const k = Math.min(1, 1568 / Math.max(w, h)); // أطول ضلع 1568 بكسل
+  const img = full
+    .crop({ x: Math.round((x0 - b.x) * f), y: Math.round((y0 - b.y) * f), width: Math.round(w * f), height: Math.round(h * f) })
+    .resize({ width: Math.round(w * k), height: Math.round(h * k) });
+  shot = { x: x0, y: y0, k };
+  return {
+    content: [
+      { type: 'image', data: img.toJPEG(85).toString('base64'), mimeType: 'image/jpeg' },
+      { type: 'text', text: `الشباك: ${t.title} — الصورة ${Math.round(w * k)}×${Math.round(h * k)} بكسل` },
+    ],
+  };
+}
+
+async function screenTool(name, a) {
+  if (name === 'screenshot') return screenshot();
+
+  if (name === 'click' || name === 'scroll') {
+    if (!shot) return say('خد screenshot الأول عشان الإحداثيات.');
+    const p = { x: Math.round(shot.x + a.x / shot.k), y: Math.round(shot.y + a.y / shot.k) };
+    await sleep(goBeside(p) + 60); // يوصل الأول وبعدين يدوس
+    const at = screen.dipToScreenPoint(p);
+    if (name === 'click') await desk.call({ op: 'click', x: at.x, y: at.y, right: a.right, double: a.double });
+    else await desk.call({ op: 'scroll', x: at.x, y: at.y, amount: a.amount });
+    send({ react: true });
+    return say('تم. خد screenshot لو محتاج تشوف النتيجة.');
+  }
+
+  if (name === 'open') {
+    const before = (await desk.call({ op: 'target' })).hwnd;
+    await desk.call({ op: 'open', target: a.target, args: a.args });
+    let t;
+    for (let i = 0; i < 12; i++) { // نستنى الشباك الجديد يظهر (لحد 3 ثواني)
+      await sleep(250);
+      t = await desk.call({ op: 'target' });
+      if (t.hwnd !== before) break;
+    }
+    visit(t);
+    return say(`اتفتح. الشباك اللي قدام دلوقتي: ${t.title}`);
+  }
+
+  if (name === 'key' || name === 'type') {
+    const vks = name === 'key' ? keyCodes(a.keys) : null;
+    if (!vks || !vks.every(isMediaKey)) visit(await desk.call({ op: 'focus' })); // يرجّع الشباك قدام (الشات ممكن يكون واخد الكيبورد)
+    await desk.call(vks ? { op: 'keys', vks } : { op: 'type', text: a.text });
+    send({ react: true });
+    return say('تم.');
+  }
+
+  throw new Error(`أداة مش معروفة: ${name}`);
+}
+
+// ---------- الصوت ----------
+
+const voiceKey = () => (fs.existsSync(voiceKeyFile) ? safeStorage.decryptString(fs.readFileSync(voiceKeyFile)) : '');
+
+function askForKey() {
+  if (!chatOpen()) toggleChat();
+  toChat({ type: 'key' });
+}
+
+// من زرار المايك أو الاختصار أو القايمة: يبدأ يسمع أو يوقف. من غير مفتاح بيطلبه الأول.
+function toggleListen() {
+  if (voiceKey()) toChat({ type: 'listen' });
+  else askForKey();
+}
+
+// 429 = الحصة اليومية أو حد الدقيقة خلص
+const voiceError = (e) => `${e.message}${e.message.startsWith('429') ? ' (حصة Gemini خلصت دلوقتي)' : ''}`;
+
+// كل حتة صوت بتتبعت للشات أول ما توصل، فالكلام يبدأ وهو لسه بيتولّد
+function playChunk(pcm) {
+  quietUntil = Math.max(quietUntil, Date.now()) + pcm.length / 48; // 48 بايت = ملّي ثانية صوت
+  toChat({ type: 'speak', audio: pcm });
+}
+
+// بيشغّل (أو يقفل) السمع لكلمة النداء حسب الإعداد. الصوت بيتحلل على الجهاز، ومفيش حاجة بتتبعت بره قبل النداء.
+function startWake(tries = 0) {
+  if (waker) waker.kill();
+  waker = null;
+  if (!settings.wake) return;
+  const script = path.join(__dirname, 'wake.ps1');
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Phrase', settings.wake], { windowsHide: true });
+  waker = child;
+  const started = Date.now();
+  let problem = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => { problem += chunk; });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    // سمع النداء: يبدأ يسجّل الطلب، إلا لو مشغول أو هو نفسه اللي بيتكلم
+    if (!line.startsWith('WAKE') || job || listening || Date.now() < quietUntil + 500) return;
+    quietUntil = Date.now() + 1000; // لو كرر النداء ورا بعض مايبدأش يسمع مرتين
+    send({ react: true });
+    toggleListen();
+  });
+  child.on('close', () => {
+    if (waker !== child || quitting) return; // اتقفل أو اتبدّل بقصد
+    waker = null;
+    // وقف لوحده (ويندوز بيقطع المايك لحظة لما برنامج صوت تاني يشتغل): يرجع يسمع بعد 5 ثواني.
+    // لو وقع 3 مرات ورا بعض من غير ما يكمّل دقيقة (مثلاً مفيش مايك) يقول لبيلي ويقف.
+    const failed = Date.now() - started > 60000 ? 0 : tries + 1;
+    if (failed < 3) {
+      setTimeout(() => { if (!waker && !quitting) startWake(failed); }, 5000);
+      return;
+    }
+    revealChat();
+    toChat({ type: 'note', text: `كلمة النداء وقفت: ${problem.trim().split('\n')[0]}` });
+  });
+}
+
+// ينطق رد المساعد من غير علامات الماركداون والكود
+async function speakOut(text) {
+  const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[`*_#]/g, '').trim().slice(0, 600);
+  if (!clean) return;
+  try {
+    await voice.speak(voiceKey(), settings.voice, clean, playChunk);
+  } catch (e) {
+    toChat({ type: 'note', text: `الصوت: ${voiceError(e)}` });
+  }
+}
+
+// اختبار المفتاح المتخزن على الخدمة الحقيقية، خطوة خطوة، والنتيجة بتتكتب في الشات:
+// المفتاح نفسه، وبعدين النطق (جملة بتتسمع)، وبعدين السمع على نفس الجملة اللي اتنطقت.
+async function testVoice() {
+  const key = voiceKey();
+  if (!key) return askForKey();
+  if (!chatOpen()) toggleChat();
+  const line = (text) => toChat({ type: 'text', text });
+  line('**اختبار الصوت**');
+  try {
+    await voice.check(key);
+    line('✓ المفتاح شغال');
+  } catch (e) {
+    return line(`✗ المفتاح: ${e.message}`);
+  }
+  let sample;
+  try {
+    sample = await voice.speak(key, settings.voice, 'أهلاً يا بيلي، الصوت شغال.', playChunk);
+    line(`✓ النطق شغال (صوت ${settings.voice})، المفروض تكون سمعت الجملة`);
+  } catch (e) {
+    return line(`✗ النطق: ${voiceError(e)}\nالسمع ماتجربش هنا، جرّبه من زرار المايك.`);
+  }
+  try {
+    line(`✓ السمع شغال، فهم: "${await voice.listen(key, voice.wav(sample), 'audio/wav')}"`);
+  } catch (e) {
+    line(`✗ السمع: ${voiceError(e)}`);
+  }
+}
+
+// ---------- القايمة ----------
+
+function setting(key, options, then) {
+  return options.map(([value, label]) => ({
+    label,
+    type: 'radio',
+    checked: settings[key] === value,
+    click: () => {
+      settings[key] = value;
+      saveSettings();
+      send();
+      chatConfig();
+      if (then) then();
+    },
+  }));
+}
+
+function pickMode(value) {
+  if (value === 'bypassPermissions') {
+    const ok = dialog.showMessageBoxSync({
+      type: 'warning',
+      buttons: ['إلغاء', 'موافق'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'كل الصلاحيات من غير ما يسأل؟',
+      detail: 'هيقدر يعدّل ويمسح ملفات، ويشغّل أي أمر، ويتحكم في الماوس والكيبورد من غير ما يستأذنك.',
+    });
+    if (ok !== 1) return;
+  }
+  settings.mode = value;
+  saveSettings();
+  chatConfig();
+}
+
+async function pickFolder() {
+  const picked = await dialog.showOpenDialog({ defaultPath: settings.cwd, properties: ['openDirectory'] });
+  if (picked.canceled) return;
+  settings.cwd = picked.filePaths[0];
+  saveSettings();
+  chatConfig();
+  newConversation(); // المحادثة مربوطة بالفولدر اللي بدأت فيه
+}
+
+// التعليمات: بتتكتب في الشات
+const HELP = `**إزاي تستخدم بيلي**
+• كليك على الكاركتر: يفتح الشات أو يقفله. اكتب طلبك ودوس Enter.
+• اسحبه بالماوس لأي مكان على الشاشة.
+• كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
+• بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو كلمة النداء شغالة قولها، استنى النغمة الطالعة، وبعدين قول طلبك.
+• الصلاحيات: من القايمة تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
+• التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
+• الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة.
+• البرنامج شغال في الخلفية طول الوقت، وبيتقفل من القايمة ← خروج.`;
+
+function showHelp() {
+  revealChat();
+  toChat({ type: 'text', text: HELP });
+}
+
+function showAbout() {
+  dialog.showMessageBox({ type: 'info', title: 'About', message: 'DeskPet', detail: 'By Nabil Septan', icon: path.join(__dirname, 'assets', 'icon@3x.png') });
+}
+
+// القايمة واحدة للكاركتر (كليك يمين) وللأيقونة اللي جنب الساعة
+function menuTemplate() {
+  const skinItems = (prefix, looks = LOOKS) => looks.map(([id, label]) => ({
+    label,
+    type: 'checkbox',
+    checked: settings.skin === prefix + id,
+    click: () => {
+      settings.skin = prefix + id;
+      saveSettings();
+      send();
+    },
+  }));
+  const stroll = () => { wake(); idleUntil = 0; };
+  const nap = () => walkTo(homeX(), 'sleep');
+  return [
+    { label: chatOpen() ? 'اقفل الشات' : 'افتح الشات', click: toggleChat },
+    { label: `كلّمني بالصوت (${HOTKEY.replace('Control', 'Ctrl')})`, click: toggleListen },
+    {
+      label: 'الصلاحيات',
+      submenu: MODES.map(([value, label]) => ({
+        label,
+        type: 'radio',
+        checked: settings.mode === value,
+        click: () => pickMode(value),
+      })),
+    },
+    { label: 'فولدر الشغل…', click: pickFolder },
+    { label: 'الذاكرة…', click: () => shell.openPath(memoryFile) },
+    {
+      label: 'التنبيهات والمتابعة',
+      submenu: schedule && schedule.list().length
+        ? [{ label: 'دوس على واحد عشان تلغيه', enabled: false }, ...schedule.list().map((t) => ({
+          label: taskLabel(t),
+          click: () => {
+            schedule.cancel(t.id);
+            toChat({ type: 'note', text: `اتلغى: ${t.text}` });
+          },
+        }))]
+        : [{ label: 'مفيش حاجة شغالة', enabled: false }],
+    },
+    {
+      label: 'الصوت',
+      submenu: [
+        { label: 'مفتاح Gemini…', click: askForKey },
+        { label: 'اختبر المفتاح', click: testVoice },
+        { label: 'كلمة النداء', submenu: setting('wake', WAKES, startWake) },
+        { type: 'separator' },
+        { label: 'صوت مصري (اللهجة ثابتة)', submenu: setting('voice', voice.EGYPTIAN) },
+        { label: 'صوت عام (اللهجة بتتغير)', submenu: setting('voice', voice.VOICES.map((name) => [name, name])) },
+      ],
+    },
+    { type: 'separator' },
+    { label: 'شكل كرتون', submenu: skinItems('') },
+    { label: 'شكل 3D', submenu: skinItems('3d-', [...LOOKS, ...ONLY_3D]) },
+    { label: 'الحجم', submenu: setting('size', SIZES) },
+    { label: 'يرجع الأرض بعد', submenu: setting('returnAfter', RETURNS) },
+    { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
+    { type: 'separator' },
+    { label: 'اتمشى', click: () => (air ? drop(stroll) : stroll()) },
+    { label: 'نام', click: () => (air ? drop(nap) : nap()) },
+    { type: 'separator' },
+    { label: 'التعليمات', click: showHelp },
+    { label: 'About', click: showAbout },
+    { label: 'خروج', click: () => app.quit() },
+  ];
+}
+
+function showMenu() {
+  Menu.buildFromTemplate(menuTemplate()).popup({ window: win });
+}
+
+// ---------- الشبابيك ----------
+
+function createWindows() {
+  x = clampX(homeX() - 300);
+  y = floorY();
+  win = new BrowserWindow({
+    width: WIN_W,
+    height: WIN_H,
+    x: Math.round(x),
+    y: Math.round(y),
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  // الشباك شفاف للماوس، والكاركتر نفسه بس اللي بيستقبل الكليك (pet.js بيبلّغنا)
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.once('ready-to-show', () => win.showInactive());
+  win.on('closed', () => app.quit());
+
+  chatWin = new BrowserWindow({
+    width: CHAT_W,
+    height: CHAT_H,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    // الشات بيسجّل من المايك وبينطق الرد حتى وهو مخفي
+    webPreferences: { preload: path.join(__dirname, 'preload-chat.js'), backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
+  });
+  chatWin.loadFile(path.join(__dirname, 'renderer', 'chat.html'));
+  // Alt+F4 على الشات يخبّيه بس (الشباك بيتقفل بجد مع البرنامج)
+  chatWin.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    chatWin.hide();
+  });
+  // طول ما بيلي بيكتب في الشات الكاركتر مستنيه، وعدّاد الرجوع بيبدأ لما يسيب الشات
+  chatWin.on('blur', () => { lastTouch = Date.now(); });
+}
+
+ipcMain.on('pet:ready', () => {
+  setState('idle');
+  timer = setInterval(tick, 16);
+});
+ipcMain.on('pet:ignore', (_e, ignore) => {
+  hovered = !ignore;
+  win.setIgnoreMouseEvents(ignore, { forward: true });
+});
+ipcMain.on('pet:click', toggleChat);
+ipcMain.on('pet:menu', showMenu);
+// الماوس قرب منه بعد غياب (near) أو طبطب عليه (pet)
+ipcMain.on('pet:poke', (_e, kind) => {
+  const now = Date.now();
+  if (now - pokedAt < 5000 || ['held', 'fall', 'go'].includes(state)) return;
+  pokedAt = now;
+  if (kind === 'pet') {
+    if (state === 'sleep') wake();
+    send({ act: 'jump', emote: '❤️' });
+  } else if (state !== 'sleep') { // لو نايم مايصحاش عشان الماوس عدّى جنبه
+    const today = new Date().toDateString();
+    send({ act: 'wave', emote: greeted === today ? '👋' : greeting() }); // أول مرة في اليوم بيسلّم
+    greeted = today;
+  }
+});
+ipcMain.on('pet:drag-start', () => {
+  chatRight = false;
+  dragFrom = { x, y };
+  setState('held');
+  send({ emote: '😮' });
+});
+ipcMain.on('pet:drag-move', (_e, dx, dy) => {
+  x = dragFrom.x + dx;
+  y = dragFrom.y + dy;
+  place();
+});
+ipcMain.on('pet:drag-end', () => {
+  x = clampX(x); // مايتسابش بره الشاشة
+  air = y < floorY() - 4;
+  if (!air) y = floorY(); // اتساب عند الأرض أو تحتها: يقف عليها
+  place();
+  wake();
+});
+// ملف المجسم بيتقري هنا ويتبعت للصفحة (الصفحة مش بتقدر تفتح ملفات من الجهاز بنفسها)
+ipcMain.handle('pet:model', (_e, id) => {
+  if (![...LOOKS, ...ONLY_3D].some(([look]) => `3d-${look}` === id)) throw new Error(`unknown model: ${id}`);
+  return fs.promises.readFile(path.join(__dirname, 'assets', `${id}.glb`));
+});
+
+ipcMain.on('chat:ready', () => {
+  chatConfig();
+  // التنبيهات بتبدأ لما الشات يجهز، عشان اللي فات وقته والبرنامج مقفول يظهر فيه
+  if (!schedule) schedule = tasks.start(path.join(app.getPath('userData'), 'tasks.json'), alertBilly);
+});
+ipcMain.on('chat:close', () => chatWin.hide());
+ipcMain.on('chat:new', newConversation);
+ipcMain.on('chat:stop', () => job && job.kill());
+ipcMain.on('chat:permission', (_e, id, allow) => {
+  lastTouch = Date.now();
+  const answer = pending.get(id);
+  if (answer) answer(allow);
+});
+// الذاكرة: ملاحظات قصيرة عن بيلي وطريقته (سطر بيبدأ بـ "- " لكل ملاحظة). المساعد بيكتبها بأداتي remember و forget،
+// وبتتحط قدامه في كل طلب. الحد (60 ملاحظة × 200 حرف) عشان التعليمات بتتبعت كـargument وويندوز له حد لطول سطر الأمر.
+const NOTES_MAX = 60;
+const memoryLines = () => (fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8').split(/\r?\n/) : []); // بيلي ممكن يمسح الملف نفسه
+const notes = () => memoryLines().filter((line) => line.startsWith('- ')).slice(-NOTES_MAX).map((line) => line.slice(0, 202));
+
+function memoryTool(name, { note }) {
+  const text = String(note).replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!text) return say('الملاحظة فاضية');
+  const lines = memoryLines();
+  if (name === 'forget') {
+    const kept = lines.filter((line) => !(line.startsWith('- ') && line.includes(text)));
+    fs.writeFileSync(memoryFile, kept.join('\n'));
+    return say(`اتمسح ${lines.length - kept.length} ملاحظة`);
+  }
+  if (lines.includes(`- ${text}`)) return say('محفوظة قبل كده');
+  if (notes().length >= NOTES_MAX) return say(`الذاكرة مليانة (${NOTES_MAX} ملاحظة): ادمج أو امسح ملاحظات قديمة بـ forget الأول`);
+  fs.writeFileSync(memoryFile, `${lines.join('\n').trimEnd()}\n- ${text}\n`);
+  return say('اتحفظت');
+}
+
+// ---- التنبيهات والمتابعة ----
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const when = (at) => {
+  const d = new Date(at);
+  return d.toDateString() === new Date().toDateString() ? `النهارده ${clock(d)}` : `${d.getDate()}/${d.getMonth() + 1} ${clock(d)}`;
+};
+const taskLabel = (t) => (t.kind === 'watch' ? `👁 ${t.text}` : `⏰ ${when(t.at)}${t.repeat ? ' (بيتكرر)' : ''} · ${t.text}`);
+
+function scheduleTool(name, a) {
+  if (name === 'reminders') return say(schedule.list().map((t) => `#${t.id} ${taskLabel(t)}`).join('\n') || 'مفيش تنبيهات ولا متابعات');
+  if (name === 'cancel') {
+    const task = schedule.cancel(Number(a.id));
+    return say(task ? `اتلغى: ${task.text}` : 'مفيش حاجة بالرقم ده');
+  }
+  if (schedule.list().length >= 20) return say('فيه 20 تنبيه ومتابعة شغالين: الغي حاجة منهم الأول');
+  if (name === 'watch') {
+    const task = schedule.add({ kind: 'watch', text: String(a.text), command: String(a.command), every: Math.max(10, Number(a.every_seconds) || 30) });
+    return say(`#${task.id} المتابعة شغالة، وبيلي هيتنبه أول ما تحصل`);
+  }
+  const at = a.at ? new Date(String(a.at).trim().replace(' ', 'T')).getTime() : Date.now() + Number(a.minutes) * 60000;
+  if (!(at > Date.now())) return say('الوقت ده فات أو مش مفهوم: ابعت minutes، أو at بصيغة YYYY-MM-DD HH:MM');
+  const task = schedule.add({ kind: 'remind', text: String(a.text), at, repeat: Math.max(0, Number(a.repeat_minutes) || 0) });
+  return say(`#${task.id} بيلي هيتنبه ${when(at)}`);
+}
+
+// وقت التنبيه جه (أو اللي بنتابعه حصل): الشات يفتح بالتنبيه ونغمة، الكاركتر ينط، ويتقال بالصوت لو فيه مفتاح
+function alertBilly(task, detail) {
+  revealChat();
+  toChat({ type: 'alert', text: detail ? `${task.text}\n${detail}` : task.text });
+  send({ react: true, emote: '⏰' });
+  if (voiceKey()) speakOut(task.text);
+}
+
+// "حاضر" فورية أول ما الطلب الصوتي يتفهم، والتنفيذ شغال. بتتولّد مرة واحدة لكل صوت وتتحفظ، وبعدها بتتشغل من الملف من غير حصة Gemini.
+function acknowledge() {
+  const file = path.join(app.getPath('userData'), `ack-${settings.voice}.pcm`);
+  if (fs.existsSync(file)) return playChunk(fs.readFileSync(file));
+  voice.speak(voiceKey(), settings.voice, 'حاضر', playChunk).then((pcm) => fs.writeFileSync(file, pcm), () => {}); // لو النطق فشل: من غير "حاضر" المرة دي
+}
+
+function ask(text, byVoice) {
+  if (job) return;
+  spoken = byVoice;
+  lastText = '';
+  const now = new Date();
+  job = brain.ask({
+    prompt: text,
+    cwd: settings.cwd,
+    mode: settings.mode,
+    sessionId,
+    mcpConfig: mcpConfigFile,
+    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
+    onEvent: onBrainEvent,
+  });
+  wake();
+}
+ipcMain.on('chat:send', (_e, text) => ask(text, false));
+
+ipcMain.on('voice:listen', toggleListen);
+ipcMain.on('voice:test', testVoice);
+ipcMain.on('voice:listening', (_e, on) => {
+  listening = on;
+  if (on && (state === 'walk' || state === 'sleep')) wake(); // يقف يسمع
+  else send();
+});
+// التسجيل خلص: نحوّله لنص ونبعته كأنه اتكتب
+ipcMain.on('voice:heard', async (_e, audio) => {
+  let text;
+  try {
+    text = await voice.listen(voiceKey(), Buffer.from(audio));
+  } catch (e) {
+    toChat({ type: 'done', error: true, text: `الصوت: ${voiceError(e)}` });
+    return;
+  }
+  if (!text) {
+    toChat({ type: 'done', error: true, text: 'ماسمعتش كلام.' });
+    return;
+  }
+  revealChat();
+  toChat({ type: 'heard', text });
+  if (!job) acknowledge();
+  ask(text, true);
+});
+// بيلي لصق المفتاح: نتأكد إنه شغال وبعدين نحفظه مشفّر
+ipcMain.handle('voice:key', async (_e, key) => {
+  try {
+    await voice.check(key);
+  } catch (e) {
+    return { error: e.message };
+  }
+  fs.writeFileSync(voiceKeyFile, safeStorage.encryptString(key));
+  return {};
+});
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  // بيلي فتح البرنامج تاني وهو شغال (دبل كليك على الأيقونة): مفيش نسخة تانية بتفتح، فالشات يظهر والكاركتر ينط عشان يبان إنه شغال
+  app.on('second-instance', () => {
+    revealChat();
+    send({ react: true, emote: '👋' });
+  });
+  app.whenReady().then(async () => {
+    loadSettings();
+    permPort = await startToolServer();
+    // بيتبعت لـClaude Code مع كل طلب: سيرفر الأدوات بتاعنا ومعاه عنوان البرنامج وكلمة السر بتاعة التشغيلة دي
+    mcpConfigFile = path.join(app.getPath('userData'), 'mcp.json');
+    fs.writeFileSync(mcpConfigFile, JSON.stringify({
+      mcpServers: {
+        deskpet: {
+          // Electron نفسه بيشتغل كـNode، عشان البرنامج المتسطب مايحتاجش Node على الجهاز
+          command: process.execPath,
+          args: [path.join(__dirname, 'deskpet-mcp.js')],
+          env: { ELECTRON_RUN_AS_NODE: '1', DESKPET_PORT: String(permPort), DESKPET_TOKEN: permToken },
+        },
+      },
+    }));
+    memoryFile = path.join(app.getPath('userData'), 'memory.txt');
+    if (!fs.existsSync(memoryFile)) fs.writeFileSync(memoryFile, 'ذاكرة بيلي: كل سطر بيبدأ بـ "- " ملاحظة المساعد حافظها عنك. عدّل أو امسح براحتك واحفظ الملف.\n');
+    voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
+    globalShortcut.register(HOTKEY, toggleListen);
+    startWake();
+    createWindows();
+    // أيقونة جنب الساعة: كليك شمال أو يمين عليها بيفتح نفس قايمة الكاركتر
+    tray = new Tray(path.join(__dirname, 'assets', 'icon.png'));
+    tray.setToolTip('DeskPet');
+    const trayMenu = () => tray.popUpContextMenu(Menu.buildFromTemplate(menuTemplate()));
+    tray.on('click', trayMenu);
+    tray.on('right-click', trayMenu);
+    if (SELFTEST) runSelfTest();
+  });
+  app.on('before-quit', () => {
+    quitting = true;
+    clearInterval(timer);
+    desk.stop();
+    if (waker) waker.kill();
+    if (job) job.kill();
+  });
+}
+
+// فحص سريع: يشغّل الشباك 3 ثواني، يصوّره، ويكتب تقرير جنب الملفات
+function runSelfTest() {
+  const report = { ready: false, console: [] };
+  const skinArg = process.argv.find((a) => a.startsWith('--skin='));
+  if (skinArg) settings.skin = skinArg.slice(7); // للفحص بس، مش بيتحفظ
+  ipcMain.once('pet:ready', () => { report.ready = true; });
+  win.webContents.on('console-message', (e) => report.console.push(e.message));
+  chatWin.webContents.on('console-message', (e) => report.console.push(`chat: ${e.message}`));
+  setTimeout(async () => {
+    const shot = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(__dirname, 'selftest.png'), shot.toPNG());
+    Object.assign(report, {
+      electron: process.versions.electron,
+      bounds: win.getBounds(),
+      workArea: area(),
+      visible: win.isVisible(),
+      alwaysOnTop: win.isAlwaysOnTop(),
+      state,
+      skin: settings.skin,
+      scaleFactor: screen.getDisplayMatching(win.getBounds()).scaleFactor,
+      canEncrypt: safeStorage.isEncryptionAvailable(),
+      hotkey: globalShortcut.isRegistered(HOTKEY),
+      tray: !tray.isDestroyed(),
+      autostart: app.getLoginItemSettings(LOGIN).openAtLogin,
+      permPort,
+    });
+    toggleChat();
+    await new Promise((done) => { setTimeout(done, 600); });
+    fs.writeFileSync(path.join(__dirname, 'selftest-chat.png'), (await chatWin.webContents.capturePage()).toPNG());
+    report.chat = { visible: chatOpen(), bounds: chatWin.getBounds() };
+    fs.writeFileSync(path.join(__dirname, 'selftest.json'), JSON.stringify(report, null, 1));
+    walkTo(minX(), 'idle'); // نقفل والكاركتر ماشي: لازم يقفل من غير رسالة خطأ
+    app.quit();
+  }, 3000);
+}

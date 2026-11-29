@@ -1,0 +1,46 @@
+{
+  "name": "deskpet",
+  "productName": "DeskPet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Billy desktop character",
+  "author": "Nabil Septan",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "selftest": "electron . --selftest",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.nabilseptan.deskpet",
+    "productName": "DeskPet",
+    "copyright": "By Nabil Septan",
+    "asar": false,
+    "files": [
+      "*.js",
+      "*.ps1",
+      "persona.txt",
+      "renderer/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "DeskPet",
+      "artifactName": "DeskPet-Setup-${version}.exe"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src blob:">
+<link rel="stylesheet" href="chat.css">
+</head>
+<body>
+<main id="card">
+  <header>
+    <div id="who"><strong>المساعد</strong><span id="meta"></span></div>
+    <button id="new" title="محادثة جديدة">＋</button>
+    <button id="close" title="اقفل">✕</button>
+  </header>
+  <section id="log"></section>
+  <div id="typing">بيشتغل…</div>
+  <form id="composer">
+    <textarea id="input" rows="2" dir="auto" placeholder="اكتب اللي محتاجه…"></textarea>
+    <button id="mic" type="button" title="كلّمني بالصوت"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+    <button id="go" type="submit">ابعت</button>
+  </form>
+</main>
+<script src="chat.js"></script>
+</body>
+</html>
