@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -50,6 +50,14 @@ const SPEED = 110; // بكسل في الثانية
 const GRAVITY = 2400; // بكسل في الثانية²
 const SIT_AFTER_MS = 25 * 1000; // يتمشى شوية من غير شغل وبعدين يروح يقعد على مكتبه
 const NAP_AFTER_MS = 150 * 1000; // وبعد دقيقتين ونص من غير شغل ينام عليه
+const DROP_KEEP_MS = 5 * 60 * 1000; // الملفات المرمية عليه بتفضل معاه لحد أول طلب، ولحد 5 دقايق
+const LIFE_EVERY_MS = 5000; // كل قد إيه بيبص بيلي بيعمل إيه
+const AWAY_AFTER_S = 300; // 5 دقايق من غير ماوس ولا كيبورد = بيلي مش على الجهاز
+const BACK_AFTER_MS = 15 * 60 * 1000; // غاب أكتر من كده ورجع: يسلّم عليه
+const BORED_AFTER_MS = 60 * 60 * 1000; // بيلي قاعد وسايبه ساعة من غير ما يكلمه: يزهق
+const PERCH_MS = 90 * 1000; // بيقف فوق الشباك قد كده وبعدين ينط ينزل
+const SEAT = 14; // رجليه نازلة قد كده على حافة الشباك
+const VIDEO = /\b(YouTube|Netflix|Shahid|Prime Video|Twitch|VLC|Plex|Media Player)\b|Disney\+|\.(mp4|mkv|avi)\b/i; // عنوان شباك فيه حاجة بتتشاف
 const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
 const LOOK_HOTKEY = 'Control+Alt+G'; // "بص على اللي قدامي": بيسمع السؤال، والمساعد بياخد صورة للشاشة الأول
 const LOOK = 'بيلي بيسأل عن اللي ظاهر قدامه على الشاشة دلوقتي: خد screenshot الأول وبعدين رد عليه.\n\n';
@@ -114,6 +122,20 @@ let pokedAt = 0; // آخر مرة رد على الماوس
 let greeted = ''; // اليوم اللي سلّم فيه على بيلي
 let schedule = null; // التنبيهات والمتابعة (tasks.js)، بتبدأ لما الشات يجهز
 let quietUntil = 0; // النداء بيتجاهل لحد الوقت ده + نص ثانية: الكاركتر نفسه بيتكلم، أو النداء لسه مسموع حالاً
+let dropped = { paths: [], until: 0 }; // ملفات بيلي رماها عليه، مستنية الطلب الجاي
+let historyFile = ''; // آخر طلبات بيلي (سطر لكل طلب): ملخص الصبح بيعرف منه كان شغال على إيه
+
+// حياته مع بيلي: بيبص كل شوية بيلي موجود ولا لأ، وإيه الشباك اللي قدامه
+let lifeAt = 0; // معاد البصة الجاية
+let present = true; // بيلي على الجهاز (فيه ماوس أو كيبورد من قريب)
+let awaySince = 0; // من إمتى وهو مش على الجهاز
+let watching = false; // قدام بيلي فيديو
+let spot = null; // الشباك اللي قدام بيلي لو ينفع يقف فوقه: { hwnd, x, y, rx, ry } مكان الكاركتر ومكان الشباك
+let perch = null; // واقف فوق شباك: { hwnd, dx, dy, until } مكانه بالنسبة لركن الشباك، ولحد إمتى
+let perchAt = 0; // معاد السؤال الجاي عن مكان الشباك اللي واقف عليه
+let sleptAt = 0; // نام إمتى
+let napFor = 0; // وهيصحى لوحده بعد قد إيه
+let probeAt = 0; // معاد السؤال الجاي: الماوس فوق رسمة الكاركتر؟
 
 function loadSettings() {
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
@@ -147,7 +169,7 @@ const place = () => {
 function send(extra) {
   if (!win || win.isDestroyed()) return;
   // وهو رايح لمكان (go) بيترسم ماشي
-  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: y < floorY() - 4, listening, ...extra });
+  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -156,6 +178,11 @@ const night = () => new Date().getHours() < 6; // بالليل بينعس أسر
 const FIDGETS = [['stretch', '🥱'], ['dance', '🎵'], ['look', '👀'], ['jump', ''], ['spin', ''], ['bow', ''], ['', '☕'], ['', '💭']];
 // وهو قاعد على مكتبه
 const DESK_FIDGETS = [['nod', '⌨️'], ['', '☕'], ['', '💭'], ['nod', '🎧'], ['look', '📱'], ['', '📖']];
+// وهو بيتفرج مع بيلي على فيديو
+const WATCH_FIDGETS = [['', '🍿'], ['nod', '🍿'], ['', '😂'], ['', '😮'], ['look', '👀'], ['', '🥤']];
+// وبيلي قاعد وسايبه من بدري
+const BORED_FIDGETS = [['', '😒'], ['', 'زهقت 😩'], ['look', 'مفيش شغل؟ 🙄'], ['spin', '🤹'], ['shake', 'إحم إحم 👀'], ['', '🥱']];
+const bored = () => present && !watching && Date.now() - lastTouch > BORED_AFTER_MS;
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 let chimedHour = new Date().getHours(); // آخر ساعة قال وقتها
 function greeting() {
@@ -166,6 +193,11 @@ function greeting() {
 }
 
 function setState(next) {
+  if (next === 'sleep' && state !== 'sleep') {
+    sleptAt = Date.now();
+    napFor = (8 + Math.random() * 7) * 60 * 1000; // لو بيلي على الجهاز بيصحى لوحده بعد 8 لـ15 دقيقة
+  }
+  if (next !== 'idle') perch = null; // أي حاجة غير الوقفة العادية بتنزّله من فوق الشباك
   state = next;
   if (next === 'idle') idleUntil = Date.now() + 2000 + Math.random() * 4000;
   send();
@@ -181,6 +213,12 @@ function walkTo(tx, then) {
 
 function wake() {
   wakeAt = lastTouch = Date.now();
+  setState(job ? 'work' : 'idle');
+}
+
+// زي wake بس من نفسه (صحي لوحده، نزل من فوق شباك): مابيتحسبش إن بيلي لمسه
+function rest() {
+  wakeAt = Date.now();
   setState(job ? 'work' : 'idle');
 }
 
@@ -239,6 +277,18 @@ function tick() {
   const now = Date.now();
   const dt = (now - lastTick) / 1000;
   lastTick = now;
+  if (now > lifeAt) {
+    lifeAt = now + LIFE_EVERY_MS;
+    life();
+  }
+  // وملف بيتسحب من ويندوز، الصفحة مابتوصلهاش حركة الماوس، فمش بتعرف إنه بقى فوق الكاركتر والشباك يفضل بيعدّي الماوس
+  // (والملف يترمي على اللي تحته). فبنسألها إحنا كل شوية طول ما الماوس جوه شباكه.
+  if (!hovered && now > probeAt) {
+    probeAt = now + 100;
+    const p = screen.getCursorScreenPoint();
+    const b = win.getBounds();
+    if (p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height) win.webContents.send('pet:probe', p.x - b.x, p.y - b.y);
+  }
 
   if (state === 'go') {
     const t = Math.min(1, (now - goal.t0) / goal.ms);
@@ -248,7 +298,12 @@ function tick() {
     place();
     if (t === 1) {
       air = y < floorY() - 4;
-      wake();
+      if (goal.perch) { // طلع فوق شباك
+        perch = goal.perch;
+        rest();
+      } else {
+        wake();
+      }
     }
   } else if (state === 'fall') {
     vy += GRAVITY * dt;
@@ -274,24 +329,53 @@ function tick() {
     }
     place();
   } else if (state === 'sit') {
-    // قاعد على مكتبه: حاجة صغيرة كل شوية، وبعد المدة ينام عليه (بالليل أسرع)
-    if (now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
+    // قاعد على مكتبه: حاجة صغيرة كل شوية، وبعد المدة ينام عليه (بالليل أسرع). طول ما فيه فيديو بيتفرج ومابينامش.
+    if (!watching && now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
       send({ emote: '🥱' });
       setState('sleep');
     } else if (now > idleUntil) {
-      const [act, emote] = pick(DESK_FIDGETS);
+      const [act, emote] = pick(watching ? WATCH_FIDGETS : DESK_FIDGETS);
       send({ act, emote });
       idleUntil = now + 6000 + Math.random() * 6000;
     }
+  } else if (state === 'sleep') {
+    // بيلي على الجهاز: بيصحى لوحده بعد شوية (مش بالليل)، وعلى طول لو فيه حاجة يتفرج عليها
+    if (present && !night() && (watching || now - sleptAt > napFor)) {
+      const [act, emote] = watching ? ['', '🍿'] : bored() ? pick(BORED_FIDGETS) : ['stretch', '🥱'];
+      rest();
+      send({ act, emote });
+    }
   } else if (state === 'idle') {
-    if (air) {
+    if (perch) {
+      // واقف فوق شباك: بيتحرك معاه، بيعمل حاجة صغيرة كل شوية، وبعد المدة ينط ينزل
+      if (now > perch.until) {
+        drop(rest);
+      } else if (now > perchAt) {
+        perchAt = now + 250;
+        ride();
+      } else if (now > idleUntil) {
+        const [act, emote] = pick(watching ? WATCH_FIDGETS : FIDGETS);
+        send({ act, emote });
+        idleUntil = now + 4000 + Math.random() * 4000;
+      }
+    } else if (air) {
       // متساب في الهوا من غير شغل: بعد المدة المختارة ينزل ويرجع مكانه (إلا لو بيلي بيكتب في الشات)
       if (settings.returnAfter && now - lastTouch > settings.returnAfter * 1000 && !chatWin.isFocused()) drop(goHome);
     } else if (!chatOpen() && !listening && now > idleUntil) {
-      if (now - wakeAt > SIT_AFTER_MS) {
-        walkTo(homeX(), 'sit'); // يرجع يقعد على مكتبه
+      if (watching) {
+        // واقف يتفرج مع بيلي: مابيتمشاش ومابيروحش مكتبه
+        const [act, emote] = pick(WATCH_FIDGETS);
+        send({ act, emote });
+        idleUntil = now + 8000 + Math.random() * 8000;
+      } else if (now - wakeAt > SIT_AFTER_MS) {
+        // يرجع يقعد على مكتبه، أو (نص المرات، لو فيه مكان) يطلع يقف فوق الشباك اللي قدام بيلي
+        if (spot && Math.random() < 0.5 && go(spot.x, spot.y)) {
+          goal.perch = { hwnd: spot.hwnd, dx: spot.x - spot.rx, dy: spot.y - spot.ry, until: now + PERCH_MS };
+        } else {
+          walkTo(homeX(), 'sit');
+        }
       } else if (Math.random() < 0.4) {
-        const [act, emote] = pick(FIDGETS);
+        const [act, emote] = pick(bored() ? BORED_FIDGETS : FIDGETS);
         send({ act, emote });
         idleUntil = now + 3000 + Math.random() * 3000;
       } else {
@@ -299,6 +383,53 @@ function tick() {
       }
     }
   }
+}
+
+// فيه مكان للكاركتر فوق الشباك ده؟ (حافته العليا تحت أعلى الشاشة بطول الكاركتر، وعرضه يكفّيه)
+const room = (r) => r.width >= WIN_W && r.y + SEAT - 300 * scale() >= screen.getDisplayMatching(r).workArea.y;
+
+// كل كام ثانية: بيلي موجود ولا لأ، وإيه اللي قدامه (فيديو؟ شباك ينفع يتقف عليه؟)
+async function life() {
+  const idle = powerMonitor.getSystemIdleTime(); // ثواني من آخر حركة ماوس أو كيبورد
+  const was = present;
+  present = idle < AWAY_AFTER_S;
+  if (!present) {
+    if (was) awaySince = Date.now() - idle * 1000;
+    watching = false;
+    spot = null;
+    // بيلي مش على الجهاز: ينام
+    if (!job && !air && !chatOpen() && (state === 'idle' || state === 'sit')) walkTo(homeX(), 'sleep');
+    return;
+  }
+  // رجع بعد غياب طويل: يصحى ويسلّم (لو ده أول اليوم، ملخص الصبح هو السلام)
+  const back = !was && Date.now() - awaySince >= BACK_AFTER_MS;
+  if (idle < 60 && !brief() && back && !job && ['sleep', 'sit', 'idle'].includes(state)) {
+    wake();
+    send({ act: 'wave', emote: 'حمدالله على السلامة 👋' });
+  }
+  if (job || listening || chatOpen()) return; // مشغول مع بيلي: مش وقت فرجة ولا طلوع فوق شبابيك
+  const t = await desk.call({ op: 'target' }).catch(() => null);
+  const r = t && windowRect(t);
+  watching = Boolean(t) && VIDEO.test(t.title);
+  spot = r && room(r) && screen.getDisplayMatching(r).id === screen.getDisplayMatching(win.getBounds()).id
+    ? { hwnd: t.hwnd, x: clampX(Math.max(r.x, r.x + r.width - WIN_W - 150)), y: r.y - WIN_H + SEAT, rx: r.x, ry: r.y }
+    : null;
+}
+
+// وهو واقف فوق شباك: لو الشباك اتحرك يتحرك معاه، ولو اتقفل أو كبر لحد أعلى الشاشة يقع
+async function ride() {
+  const mine = perch;
+  const t = await desk.call({ op: 'window', hwnd: mine.hwnd }).catch(() => null);
+  if (perch !== mine) return; // نزل وإحنا بنسأل
+  const r = t && windowRect(t);
+  if (!r || !room(r)) {
+    send({ emote: '😱' });
+    return drop(rest);
+  }
+  if (r.x + mine.dx === x && r.y + mine.dy === y) return;
+  x = r.x + mine.dx;
+  y = r.y + mine.dy;
+  place();
 }
 
 // ---------- الشات ----------
@@ -687,6 +818,8 @@ const HELP = `**إزاي تستخدم بيلي**
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو كلمة النداء شغالة قولها، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
+• ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
+• ملخص الصبح: مرة في اليوم بيقولك التنبيهات الشغالة وآخر حاجة كنت بتطلبها. بيتقفل من القايمة، وآخر طلباتك محفوظة في history.txt جنب ملف الذاكرة.
 • الصلاحيات: من القايمة تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
 • الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة.
@@ -759,6 +892,7 @@ function menuTemplate() {
     { label: 'الحجم', submenu: setting('size', SIZES) },
     { label: 'يرجع الأرض بعد', submenu: setting('returnAfter', RETURNS) },
     { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
+    { label: 'ملخص الصبح', type: 'checkbox', checked: settings.brief !== false, click: (item) => { settings.brief = item.checked; saveSettings(); } },
     { type: 'separator' },
     { label: 'اتمشى', click: () => (air ? drop(stroll) : stroll()) },
     { label: 'نام', click: () => (air ? drop(nap) : nap()) },
@@ -844,13 +978,24 @@ ipcMain.on('pet:poke', (_e, kind) => {
   if (now - pokedAt < 5000 || ['held', 'fall', 'go'].includes(state)) return;
   pokedAt = now;
   if (kind === 'pet') {
+    const missed = bored(); // كان زهقان وبيلي أخيراً افتكره
     if (state === 'sleep' || state === 'sit') wake();
-    send({ act: 'jump', emote: '❤️' });
+    lastTouch = now;
+    send({ act: 'jump', emote: missed ? 'أخيراً! ❤️' : '❤️' });
   } else if (state !== 'sleep' && state !== 'sit') { // لو نايم أو قاعد بيشتغل مايقومش عشان الماوس عدّى جنبه
     const today = new Date().toDateString();
     send({ act: 'wave', emote: greeted === today ? '👋' : greeting() }); // أول مرة في اليوم بيسلّم
     greeted = today;
   }
+});
+// ملفات اترمت على الكاركتر أو على الشات: بتروح مع الطلب الجاي
+ipcMain.on('pet:drop', (_e, paths) => {
+  if (!paths.length) return;
+  dropped = { paths: paths.slice(0, 20), until: Date.now() + DROP_KEEP_MS };
+  lastTouch = Date.now();
+  send({ act: 'jump', emote: '📎' });
+  revealChat();
+  toChat({ type: 'note', text: `📎 ${dropped.paths.map((file) => path.basename(file)).join('، ')}\nقولّي أو اكتبلي عايز أعمل ${dropped.paths.length > 1 ? 'بيهم' : 'بيه'} إيه` });
 });
 ipcMain.on('pet:drag-start', () => {
   chatRight = false;
@@ -925,6 +1070,7 @@ function memoryTool(name, { note }) {
 // ---- التنبيهات والمتابعة ----
 const pad = (n) => String(n).padStart(2, '0');
 const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const when = (at) => {
   const d = new Date(at);
   return d.toDateString() === new Date().toDateString() ? `النهارده ${clock(d)}` : `${d.getDate()}/${d.getMonth() + 1} ${clock(d)}`;
@@ -963,13 +1109,20 @@ function acknowledge() {
   voice.speak(voiceKey(), settings.voice, 'حاضر', playChunk).then((pcm) => fs.writeFileSync(file, pcm), () => {}); // لو النطق فشل: من غير "حاضر" المرة دي
 }
 
-function ask(text, byVoice) {
+// auto = طلب بدأه البرنامج نفسه (ملخص الصبح): مابيتسجّلش ومابياخدش الملفات المرمية ولا "بص على الشاشة"
+function ask(text, byVoice, auto = false) {
   if (job) return;
-  const prompt = Date.now() < lookUntil ? LOOK + text : text;
-  lookUntil = 0;
+  const now = new Date();
+  let prompt = text;
+  if (!auto) {
+    fs.appendFileSync(historyFile, `${day(now)} ${clock(now)} | ${text.replace(/\s+/g, ' ').slice(0, 200)}\n`);
+    if (Date.now() < dropped.until) prompt = `بيلي رمى عليك ${dropped.paths.length > 1 ? 'الملفات دي' : 'الملف ده'}:\n${dropped.paths.join('\n')}\n\n${prompt}`;
+    if (Date.now() < lookUntil) prompt = LOOK + prompt;
+    dropped = { paths: [], until: 0 };
+    lookUntil = 0;
+  }
   spoken = byVoice;
   lastText = '';
-  const now = new Date();
   job = brain.ask({
     prompt,
     cwd: settings.cwd,
@@ -980,6 +1133,25 @@ function ask(text, byVoice) {
     onEvent: onBrainEvent,
   });
   wake();
+}
+// ملخص الصبح: مرة في اليوم، أول ما بيلي يبقى على الجهاز من بعد 5 الصبح. بيرجّع true لو بدأ.
+const BRIEF = 'ده طلب تلقائي من البرنامج مش من بيلي: ملخص الصبح. سلّم على بيلي في جملة، وبعدها في سطرين تلاتة بالكتير قوله التنبيهات والمتابعات الشغالة (لو فيه)، وآخر حاجة كان شغال عليها معاك وممكن يكمّلها (لو فيه). من غير أدوات، ومن غير أسئلة، ومن غير ما تسرد الطلبات واحد واحد.';
+function brief() {
+  const now = new Date();
+  if (settings.brief === false || settings.briefed === day(now) || now.getHours() < 5 || job || listening || !schedule) return false;
+  settings.briefed = day(now);
+  saveSettings();
+  const lines = fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').split('\n').filter(Boolean) : [];
+  if (lines.length > 300) fs.writeFileSync(historyFile, `${lines.slice(-150).join('\n')}\n`);
+  const past = lines.filter((line) => !line.startsWith(day(now))).slice(-15);
+  const due = schedule.list().map(taskLabel);
+  if (!past.length && !due.length) return false; // مفيش حاجة تتقال
+  revealChat();
+  toChat({ type: 'note', text: '☀️ ملخص الصبح' });
+  toChat({ type: 'busy' });
+  send({ act: 'wave', emote: '☀️' });
+  ask(`${BRIEF}\n\nالتنبيهات والمتابعات:\n${due.join('\n') || '(مفيش)'}\n\nآخر طلبات بيلي قبل النهارده:\n${past.join('\n') || '(مفيش)'}`, false, true);
+  return true;
 }
 ipcMain.on('chat:send', (_e, text) => {
   if (!job) send({ act: 'nod', emote: '👍' }); // استلم الطلب
@@ -1049,6 +1221,7 @@ if (!app.requestSingleInstanceLock()) {
     memoryFile = path.join(app.getPath('userData'), 'memory.txt');
     if (!fs.existsSync(memoryFile)) fs.writeFileSync(memoryFile, 'ذاكرة بيلي: كل سطر بيبدأ بـ "- " ملاحظة المساعد حافظها عنك. عدّل أو امسح براحتك واحفظ الملف.\n');
     voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
+    historyFile = path.join(app.getPath('userData'), 'history.txt');
     globalShortcut.register(HOTKEY, toggleListen);
     globalShortcut.register(LOOK_HOTKEY, lookAndListen);
     if (app.isPackaged) { // النسخة المتسطبة بس: بعد 20 ثانية من الفتح، وكل 6 ساعات

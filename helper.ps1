@@ -45,7 +45,7 @@ public static class Desk {
   }
 
   // شباك برنامج عادي ظاهر، ومش من شبابيك الكاركتر
-  static bool Usable(IntPtr h) {
+  public static bool Usable(IntPtr h) {
     if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
     uint pid;
     GetWindowThreadProcessId(h, out pid);
@@ -156,6 +156,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     switch ($c.op) {
       'target' { $r = Describe ([Desk]::Target()) }
       'focus' { $h = [Desk]::Target(); [Desk]::Focus($h); $r = Describe $h }
+      'window' { $h = [IntPtr][int64]$c.hwnd; if ([Desk]::Usable($h)) { $r = Describe $h } }
       'open' { if ($c.args) { Start-Process $c.target -ArgumentList $c.args } else { Start-Process $c.target } }
       'click' { [Desk]::Click($c.x, $c.y, [bool]$c.right, [bool]$c.double) }
       'scroll' { [Desk]::Scroll($c.x, $c.y, $c.amount) }

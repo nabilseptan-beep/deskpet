@@ -217,6 +217,8 @@ host.onEvent((ev) => {
     log.replaceChildren();
   } else if (ev.type === 'note') {
     add('note', esc(ev.text));
+  } else if (ev.type === 'busy') {
+    setBusy(true); // طلب بدأه البرنامج نفسه (ملخص الصبح)
   } else if (ev.type === 'alert') {
     add('alert', `⏰ ${esc(ev.text)}`);
     chime([880, 660, 880]);
@@ -229,6 +231,13 @@ host.onEvent((ev) => {
   } else if (ev.type === 'speak') {
     speakChunk(ev.audio);
   }
+});
+
+// ملف اترمى على الشات: زي ما يترمي على الكاركتر (ومن غير ما الصفحة تفتحه مكانها)
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  host.dropped([...e.dataTransfer.files]);
 });
 
 document.getElementById('composer').addEventListener('submit', (e) => {

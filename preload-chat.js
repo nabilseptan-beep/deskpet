@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('chatHost', {
   onEvent: (fn) => ipcRenderer.on('chat', (_e, ev) => fn(ev)),
@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld('chatHost', {
   heard: (audio) => ipcRenderer.send('voice:heard', audio),
   saveKey: (key) => ipcRenderer.invoke('voice:key', key),
   testVoice: () => ipcRenderer.send('voice:test'),
+  dropped: (files) => ipcRenderer.send('pet:drop', files.map((file) => webUtils.getPathForFile(file)).filter(Boolean)),
 });

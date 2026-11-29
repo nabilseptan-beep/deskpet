@@ -79,6 +79,8 @@ if (host) {
   };
   // وهو متشال الشباك لازم يفضل ماسك الماوس، فمش بنحدّث غير لما يتساب
   window.addEventListener('mousemove', (e) => press || track(e));
+  // البرنامج بيسأل (وملف بيتسحب مفيش mousemove): النقطة دي فوق الرسمة؟
+  host.onProbe((x, y) => press || track({ clientX: x, clientY: y }));
   // تفاعل مع الماوس: أول ما يقرب منه بعد غياب (near)، وتحريكه فوقه رايح جاي = طبطبة (pet). البرنامج بيقرر يرد إزاي.
   let lastMove = 0;
   let rubFrom = 0;
@@ -127,6 +129,23 @@ if (host) {
   window.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     host.menu();
+  });
+  // ملف بيتسحب من ويندوز ويترمي عليه. لازم نمنع الصفحة تفتحه مكانها.
+  let offered = false;
+  window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (!offered) showEmote('🤲');
+    offered = true;
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (e.relatedTarget) return; // لسه جوه الشباك
+    offered = false;
+    setOver(false); // الملف مشي من غير ما يترمي: الماوس يرجع يعدّي من الشباك
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    offered = false;
+    host.dropped([...e.dataTransfer.files]);
   });
   host.onUpdate(apply);
   host.ready();
