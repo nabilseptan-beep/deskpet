@@ -37,6 +37,8 @@ npm install --include=dev
 npm start
 ```
 
+ملاحظة للتطوير: لو بتشغّل النسخة المتسطبة من أداة شغالة جوه تطبيق Claude على ويندوز (زي Desktop Commander)، ويندوز بيدّي العملية نسخة خاصة من `%APPDATA%` جوه `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming`، فالإعدادات ومفتاح الصوت اللي بتتحفظ هناك مش بتظهر للبرنامج لما ويندوز يفتحه عادي. شغّله عن طريق Explorer (`explorer.exe "<مسار DeskPet.exe>"`) عشان يستخدم `%APPDATA%\DeskPet` الحقيقي.
+
 ## بناء ملف التثبيت
 
 ```
