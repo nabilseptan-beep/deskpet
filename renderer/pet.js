@@ -47,10 +47,9 @@ function apply(d) {
   if (d.scale) document.documentElement.style.setProperty('--scale', d.scale);
 
   const skin = SKINS[cur.skin];
-  const state = d.say ? 'idle' : cur.state; // وهو بيشاور واقف، مش قاعد على مكتبه
-  const cls = [`skin-${cur.skin}`, `s-${state}`, `prop-${skin.prop}`];
+  const cls = [`skin-${cur.skin}`, `s-${cur.state}`, `prop-${skin.prop}`];
   if (skin.float) cls.push('float');
-  if (cur.dir < 0 && state === 'walk') cls.push('dir-l');
+  if (cur.dir < 0 && cur.state === 'walk') cls.push('dir-l');
   if (d.air) cls.push('air');
   if (d.listening) cls.push('listening');
   // علامة ثابتة وهو بيسجّل اجتماع أو بيتعلّم شغلانة
@@ -58,7 +57,7 @@ function apply(d) {
   if (rec.textContent) cls.push('recording');
   stage.className = cls.join(' ');
 
-  if (skin.is3d) Pet3D.show(cur.skin, skin, state, cur.dir);
+  if (skin.is3d) Pet3D.show(cur.skin, skin, cur.state, cur.dir);
   else Pet3D.hide();
 
   // وهو بيشاور على حاجة: الكلام فوق راسه وثابت لحد ما يخلص

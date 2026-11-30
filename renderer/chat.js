@@ -22,6 +22,7 @@ const TOOLS = {
   mcp__deskpet__point: 'يشاور على الشاشة',
   mcp__deskpet__meeting: 'تسجيل الاجتماع',
   mcp__deskpet__learn: 'يتعلّم شغلانة',
+  mcp__deskpet__team: 'يوزّع الشغل على مساعدين',
   mcp__deskpet__type: 'يكتب بالكيبورد',
   mcp__deskpet__key: 'يدوس زرار',
   mcp__deskpet__remind: 'ظبط تنبيه',

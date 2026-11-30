@@ -51,6 +51,14 @@ const MEETING_PART_MS = Number(process.env.DESKPET_MEETING_PART_MS) || 120000;
 const MEETING_QUIET_MS = Number(process.env.DESKPET_MEETING_QUIET_MS) || 600000;
 // "اتعلّم مني": أقصى عدد دوسات في الشغلانة، وأقصى مدة للفرجة (المتغير للاختبار بس)
 const LESSON_STEPS = 15;
+// فريق الكاركترات: أقصى عدد مساعدين، وأقصى وقت للواحد
+const TEAM_MAX = 2;
+const TEAM_MS = 600000;
+const HELPER = `أنت مساعد تاني شغال لبيلي على جهازه (ويندوز). زميلك الأساسي مدّيك شغلانة واحدة محددة تعملها لوحدك وترجّعله نتيجتها.
+- اعمل المطلوب بس، وفي الآخر اكتب النتيجة باختصار وبالعامية المصرية: اللي لقيته أو عملته، وأي حاجة ماقدرتش عليها.
+- تقدر تقرا وتكتب ملفات وتشغّل أوامر وتدوّر على النت، بس مالكش ماوس ولا كيبورد ولا شاشة.
+- ماتسألش أسئلة: لو حاجة ناقصة اعمل اللي تقدر عليه وقول الناقص إيه.
+- ماتمسحش حاجة ولا تكتب فوق ملف موجود ولا تبعت ولا تشتري ولا تكتب باسوردات، إلا لو الشغلانة قايلة كده بالنص.`;
 const LESSON_MS = Number(process.env.DESKPET_LESSON_MS) || 300000;
 const WIN_H = 320;
 const CHAT_W = 380;
@@ -184,8 +192,9 @@ const place = () => {
 
 function send(extra) {
   if (!win || win.isDestroyed()) return;
-  // وهو رايح لمكان (go) بيترسم ماشي
-  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: meeting ? 'بيسجّل' : lesson ? 'بيتعلّم' : '', ...extra });
+  // وهو رايح لمكان (go) بيترسم ماشي، ووهو بيشاور بيترسم واقف (مش قاعد على مكتبه)
+  const shown = state === 'go' ? 'walk' : state;
+  win.webContents.send('pet', { state: pointing ? 'idle' : shown, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: meeting ? 'بيسجّل' : lesson ? 'بيتعلّم' : '', ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -487,6 +496,7 @@ function onBrainEvent(ev) {
   if (ev.type === 'text') lastText = ev.text;
   if (ev.type === 'done') {
     job = null;
+    for (const member of team) member.child.kill(); // الطلب اتوقف أو خلص: المساعدين مايكمّلوش لوحدهم
     if (spoken && !ev.error) speakOut(lastText); // نطق واحد للرد النهائي (حصة النطق اليومية محدودة)
     for (const answer of [...pending.values()]) answer(false);
     if (state !== 'go') wake(); // لو لسه في مشوار، هيصحى لما يوصل
@@ -522,6 +532,7 @@ function startToolServer() {
         if (tool === 'layout') done(await layoutTool(args));
         else if (tool === 'meeting') done(say(args.action === 'start' ? startMeeting() : await stopMeeting()));
         else if (tool === 'learn') done(await learnTool(args));
+        else if (tool === 'team') done(await teamTool(args));
         else done(await screenTool(tool, args));
       } catch (e) {
         done({ content: [{ type: 'text', text: `ماتنفذش: ${e.message}` }], isError: true });
@@ -806,6 +817,56 @@ async function screenTool(name, a) {
   }
 
   throw new Error(`أداة مش معروفة: ${name}`);
+}
+
+// ---------- فريق كاركترات ----------
+// المساعد الأساسي بيقسّم شغلانة كبيرة: كل جزء بياخده Claude Code تاني شغال في نفس الوقت، وله كاركتر واقف جنب بيلي لحد ما يخلص.
+let helperConfigFile = ''; // زي mcp.json بس للمساعدين: مالهمش من أدواتنا غير طلب الإذن
+let team = []; // المساعدين الشغالين دلوقتي: { name, win, child }
+
+async function teamTool({ tasks }) {
+  const list = (Array.isArray(tasks) ? tasks : []).filter((t) => t && String(t.task || '').trim()).slice(0, TEAM_MAX);
+  if (!list.length) return say('لازم شغلانة واحدة على الأقل للمساعدين');
+  if (team.length) return say('المساعدين شغالين أصلاً.');
+  const now = new Date();
+  const looks = ['mini', 'genie', 'fedora', 'boss', 'casual'].filter((id) => id !== settings.skin.replace('3d-', ''));
+  const a = area();
+  const results = await Promise.all(list.map((t, i) => new Promise((resolve) => {
+    const name = String(t.name || `مساعد ${i + 1}`).replace(/\s+/g, ' ').trim().slice(0, 30);
+    // واقف على الأرض جنب بيلي: على شماله لو فيه مكان، وإلا على يمينه
+    const away = Math.round(WIN_W * 0.85) * (i + 1);
+    const hx = x - away >= a.x ? x - away : Math.min(a.x + a.width - WIN_W, x + away);
+    const body = new BrowserWindow({ width: WIN_W, height: WIN_H, x: Math.round(hx), y: a.y + a.height - WIN_H, frame: false, transparent: true, resizable: false, hasShadow: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false });
+    body.setIgnoreMouseEvents(true);
+    // من غير preload الصفحة بتشتغل "معاينة": شكل وحالة من العنوان، وبنغيّرها بـ apply
+    const show = (d) => body.isDestroyed() || body.webContents.executeJavaScript(`apply(${JSON.stringify(d)})`).catch(() => {});
+    body.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { skin: looks[i], state: 'work', scale: String(scale()) } }).then(() => {
+      show({ say: name });
+      body.showInactive();
+    });
+    const member = { name, win: body };
+    let text = '';
+    member.child = brain.ask({
+      prompt: String(t.task),
+      cwd: settings.cwd,
+      mode: settings.mode,
+      mcpConfig: helperConfigFile,
+      persona: `${HELPER}\n\nالوقت دلوقتي: ${day(now)} ${clock(now)}`,
+      onEvent: (ev) => {
+        if (ev.type === 'text') text = ev.text;
+        if (ev.type !== 'done') return;
+        clearTimeout(limit);
+        team = team.filter((m) => m !== member);
+        toChat({ type: 'note', text: `${ev.error ? '⚠️' : '✅'} المساعد «${name}» ${ev.error ? 'ماكمّلش' : 'خلص'}.` });
+        show({ state: 'idle', say: '', emote: ev.error ? '😵' : '✅' });
+        setTimeout(() => body.isDestroyed() || body.destroy(), 2500);
+        resolve(`«${name}»${ev.error ? ' (ماكمّلش)' : ''}:\n${(text || ev.text || 'مارجّعش حاجة').slice(0, 6000)}`);
+      },
+    });
+    const limit = setTimeout(() => member.child.kill(), TEAM_MS);
+    team.push(member);
+  })));
+  return say(`المساعدين خلصوا:\n\n${results.join('\n\n')}`);
 }
 
 // ---------- اتعلّم مني ----------
@@ -1212,6 +1273,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
+• الشغل الكبير: لما الشغلانة فيها أجزاء منفصلة (بحث عن كذا مورد، تلخيص كذا ملف) بيطلّع معاه مساعد أو اتنين على الشاشة، كل واحد ياخد جزء، وبيجمع النتيجة في الآخر.
 • اتعلّم مني: قوله "اتعلّم مني" واعمل الشغلانة قدامه مرة، وبعدين قوله "خلاص، سمّيها كذا". بعد كده "اعمل كذا" وهو يكررها. بيتفرّج على الشاشة وأماكن الدوسات بس، مش على اللي بتكتبه.
 • الاجتماعات: قوله "احضر الاجتماع" (أو من القايمة) وهو يسجّل ويكتب اللي بيتقال، ولما تقوله "الاجتماع خلص" يديك ملخص والمطلوب من كل واحد. طول التسجيل علامة "بيسجّل" ظاهرة عليه.
 • علّمني: اسأله "فين كذا؟" أو "أعمل كذا إزاي؟" وهو يروح يشاورلك على المكان خطوة خطوة، وإنت اللي تدوس.
@@ -1678,17 +1740,20 @@ if (!app.requestSingleInstanceLock()) {
     permPort = await startToolServer();
     // بيتبعت لـClaude Code مع كل طلب: سيرفر الأدوات بتاعنا ومعاه عنوان البرنامج وكلمة السر بتاعة التشغيلة دي
     mcpConfigFile = path.join(app.getPath('userData'), 'mcp.json');
-    fs.writeFileSync(mcpConfigFile, JSON.stringify({
+    const mcp = (extra) => JSON.stringify({
       mcpServers: {
         deskpet: {
           // Electron نفسه بيشتغل كـNode، عشان البرنامج المتسطب مايحتاجش Node على الجهاز
           command: process.execPath,
           args: [path.join(__dirname, 'deskpet-mcp.js')],
-          env: { ELECTRON_RUN_AS_NODE: '1', DESKPET_PORT: String(permPort), DESKPET_TOKEN: permToken },
+          env: { ELECTRON_RUN_AS_NODE: '1', DESKPET_PORT: String(permPort), DESKPET_TOKEN: permToken, ...extra },
           alwaysLoad: true, // أدواتنا قدام Claude من أول الطلب، من غير خطوة بحث عنها (بتوفر حوالي 3 ثواني في كل طلب بيستخدمها)
         },
       },
-    }));
+    });
+    fs.writeFileSync(mcpConfigFile, mcp({}));
+    helperConfigFile = path.join(app.getPath('userData'), 'mcp-helper.json');
+    fs.writeFileSync(helperConfigFile, mcp({ DESKPET_HELPER: '1' }));
     memoryFile = path.join(app.getPath('userData'), 'memory.txt');
     if (!fs.existsSync(memoryFile)) fs.writeFileSync(memoryFile, 'ذاكرة بيلي: كل سطر بيبدأ بـ "- " ملاحظة المساعد حافظها عنك. عدّل أو امسح براحتك واحفظ الملف.\n');
     voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
