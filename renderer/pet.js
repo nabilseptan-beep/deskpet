@@ -52,6 +52,7 @@ function apply(d) {
   if (cur.dir < 0 && state === 'walk') cls.push('dir-l');
   if (d.air) cls.push('air');
   if (d.listening) cls.push('listening');
+  if (d.recording) cls.push('recording');
   stage.className = cls.join(' ');
 
   if (skin.is3d) Pet3D.show(cur.skin, skin, state, cur.dir);

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut, powerMonitor } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, screen, dialog, shell, desktopCapturer, safeStorage, globalShortcut, powerMonitor, session } = require('electron');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
@@ -46,6 +46,9 @@ const RETURNS = [
 const WIN_W = 260;
 const RING = 96; // مقاس شباك الدايرة اللي بيشاور بيها
 const POINT_WAIT_MS = 60000; // بيستنى بيلي يدوس على اللي شاورله عليه
+// تسجيل الاجتماع: كل دقيقتين حتة بتتبعت تتكتب، و10 دقايق سكوت = الاجتماع خلص (المتغيرين للاختبار بس)
+const MEETING_PART_MS = Number(process.env.DESKPET_MEETING_PART_MS) || 120000;
+const MEETING_QUIET_MS = Number(process.env.DESKPET_MEETING_QUIET_MS) || 600000;
 const WIN_H = 320;
 const CHAT_W = 380;
 const CHAT_H = 500;
@@ -178,7 +181,7 @@ const place = () => {
 function send(extra) {
   if (!win || win.isDestroyed()) return;
   // وهو رايح لمكان (go) بيترسم ماشي
-  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, ...extra });
+  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: !!meeting, ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -512,7 +515,9 @@ function startToolServer() {
       }
       if (['remind', 'watch', 'reminders', 'cancel'].includes(tool)) return done(scheduleTool(tool, args));
       try {
-        done(tool === 'layout' ? await layoutTool(args) : await screenTool(tool, args));
+        if (tool === 'layout') done(await layoutTool(args));
+        else if (tool === 'meeting') done(say(args.action === 'start' ? startMeeting() : await stopMeeting()));
+        else done(await screenTool(tool, args));
       } catch (e) {
         done({ content: [{ type: 'text', text: `ماتنفذش: ${e.message}` }], isError: true });
       }
@@ -788,6 +793,100 @@ async function screenTool(name, a) {
   throw new Error(`أداة مش معروفة: ${name}`);
 }
 
+// ---------- يحضر الاجتماع ----------
+// شباك الشات بيسجّل صوت الجهاز والمايك مع بعض حتت (chat.js)، وكل حتة بتتكتب هنا عن طريق Gemini وتتضاف لملف النص.
+let meeting = null; // الاجتماع اللي بيتسجّل: { file, began, written, failed }
+let lastMeeting = ''; // اللي يتقال للمساعد عن آخر اجتماع خلص (لو اتقفل من القايمة أو من السكوت)
+
+function startMeeting() {
+  if (meeting) return 'الاجتماع بيتسجّل أصلاً.';
+  if (!voiceKey()) {
+    askForKey();
+    return 'محتاج مفتاح الصوت (Gemini) الأول عشان أكتب اللي بيتقال. طلبته من بيلي في الشات.';
+  }
+  const now = new Date();
+  const dir = path.join(app.getPath('documents'), 'DeskPet', 'meetings');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${day(now)} ${pad(now.getHours())}-${pad(now.getMinutes())}.txt`);
+  fs.writeFileSync(file, `اجتماع ${day(now)} الساعة ${clock(now)}\n\n`);
+  meeting = { file, began: Date.now(), written: Promise.resolve(), failed: 0 };
+  toChat({ type: 'meeting', on: true, partMs: MEETING_PART_MS, quietMs: MEETING_QUIET_MS });
+  send({ emote: '🔴' });
+  return 'بدأت أسجّل الاجتماع، وعلامة "بيسجّل" ظاهرة على الكاركتر. الصوت بيتبعت لـ Gemini عشان يتكتب، فقول لبيلي يعرّف اللي معاه إن في تسجيل.';
+}
+
+// حتة صوت من الاجتماع: تتكتب (محاولة تانية لو فشلت) وتتضاف للملف بوقتها. الحتت بتتكتب بالترتيب.
+ipcMain.on('meeting:part', (_e, audio, at) => {
+  const m = meeting;
+  if (!m) return;
+  m.written = m.written.then(async () => {
+    let text;
+    try {
+      text = await voice.listen(voiceKey(), Buffer.from(audio));
+    } catch {
+      await sleep(5000);
+      try {
+        text = await voice.listen(voiceKey(), Buffer.from(audio));
+      } catch (e) {
+        m.failed++;
+        text = `(حتة ماتكتبتش: ${voiceError(e)})`;
+      }
+    }
+    if (text) fs.appendFileSync(m.file, `[${clock(new Date(at))}] ${text}\n\n`);
+  });
+});
+// التسجيل مابدأش (error)، أو بدأ من المايك بس عشان صوت الجهاز مش متاح: بيلي يعرف
+ipcMain.on('meeting:problem', (_e, error) => {
+  if (!meeting) return;
+  if (error) {
+    meeting = null;
+    send();
+  }
+  revealChat();
+  toChat({ type: 'note', text: error ? `ماقدرتش أسجّل الاجتماع: ${error}` : '🔴 بسجّل الاجتماع من المايك بس: صوت الجهاز مش متاح، فاللي بيتكلم في السماعة مش هيتسجّل غير لو صوته واصل للمايك.' });
+});
+
+// بيقفل التسجيل ويستنى آخر حتة تتكتب. بيرجّع اللي يتقال للمساعد عشان يلخّص.
+async function endMeeting() {
+  const m = meeting;
+  // شباك الشات بيبعت آخر حتة وبعدين يقول خلصت (ولو مارديش مانفضلش مستنيين)
+  await Promise.race([sleep(15000), new Promise((done) => {
+    ipcMain.once('meeting:ended', done);
+    toChat({ type: 'meeting', on: false });
+  })]);
+  await m.written;
+  meeting = null;
+  send();
+  const minutes = Math.max(1, Math.round((Date.now() - m.began) / 60000));
+  lastMeeting = `الاجتماع خلص (${minutes} دقيقة)${m.failed ? `، و${m.failed} حتة منه ماتكتبتش` : ''}. النص كله في الملف ده:\n${m.file}\nاقراه واكتب لبيلي: ملخص في كام سطر، القرارات، والمطلوب من كل واحد باسمه. وبعدين احفظ نفس الكلام في ملف جنبه بنفس الاسم وآخره " - ملخص.md".`;
+  return lastMeeting;
+}
+
+function meetingFromMenu() {
+  const text = startMeeting();
+  revealChat();
+  toChat({ type: 'note', text: meeting ? '🔴 بدأت أسجّل الاجتماع. عرّف اللي معاك إن في تسجيل، وقولّي "الاجتماع خلص" لما يخلص.' : text });
+}
+
+async function stopMeeting() {
+  if (meeting) return endMeeting();
+  const last = lastMeeting;
+  lastMeeting = '';
+  return last || 'مفيش اجتماع بيتسجّل.';
+}
+
+// من القايمة، أو بعد سكوت طويل: يقفل التسجيل ويطلب الملخص من المساعد لوحده (لو مشغول، الملخص يستنى لما بيلي يطلبه)
+async function finishMeeting(why) {
+  if (!meeting) return;
+  const brief = await endMeeting();
+  revealChat();
+  toChat({ type: 'note', text: `⏹️ ${why}قفلت تسجيل الاجتماع${job ? '. قولّي "لخّص الاجتماع" لما أخلص اللي في إيدي' : '، وهلخّصه دلوقتي'}.` });
+  if (job) return;
+  lastMeeting = '';
+  ask(brief, false, true);
+}
+ipcMain.on('meeting:quiet', () => job || finishMeeting('بقالي كتير مش سامع حاجة، ف'));
+
 // ---------- الصوت ----------
 
 const voiceKey = () => (fs.existsSync(voiceKeyFile) ? safeStorage.decryptString(fs.readFileSync(voiceKeyFile)) : '');
@@ -990,6 +1089,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
+• الاجتماعات: قوله "احضر الاجتماع" (أو من القايمة) وهو يسجّل ويكتب اللي بيتقال، ولما تقوله "الاجتماع خلص" يديك ملخص والمطلوب من كل واحد. طول التسجيل علامة "بيسجّل" ظاهرة عليه.
 • علّمني: اسأله "فين كذا؟" أو "أعمل كذا إزاي؟" وهو يروح يشاورلك على المكان خطوة خطوة، وإنت اللي تدوس.
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
@@ -1030,6 +1130,9 @@ function menuTemplate() {
     { label: chatOpen() ? 'اقفل الشات' : 'افتح الشات', click: toggleChat },
     { label: `كلّمني بالصوت (${HOTKEY.replace('Control', 'Ctrl')})`, click: toggleListen },
     { label: `بص على اللي قدامي (${LOOK_HOTKEY.replace('Control', 'Ctrl')})`, click: lookAndListen },
+    meeting
+      ? { label: `خلّص الاجتماع (بيسجّل من ${Math.round((Date.now() - meeting.began) / 60000)} د)`, click: () => finishMeeting('') }
+      : { label: 'احضر الاجتماع', click: meetingFromMenu },
     { type: 'separator' },
     { label: 'ترتيب الشبابيك', submenu: Object.keys(layouts()).length ? Object.keys(layouts()).map((label) => ({ label, click: () => job || runLayout(label, false) })) : [{ label: 'رتب برامجك وقوله "احفظ الترتيب ده لصباح الخير"', enabled: false }] },
     {
@@ -1443,6 +1546,10 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(async () => {
     loadSettings();
+    // صوت الجهاز (اللي طالع من السماعات) لتسجيل الاجتماع: شباك الشات بيطلبه بـ getDisplayMedia، والصورة اللي معاه مابتتستخدمش
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      desktopCapturer.getSources({ types: ['screen'] }).then((sources) => callback({ video: sources[0], audio: 'loopback' }));
+    });
     permPort = await startToolServer();
     // بيتبعت لـClaude Code مع كل طلب: سيرفر الأدوات بتاعنا ومعاه عنوان البرنامج وكلمة السر بتاعة التشغيلة دي
     mcpConfigFile = path.join(app.getPath('userData'), 'mcp.json');

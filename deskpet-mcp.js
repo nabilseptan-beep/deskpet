@@ -3,6 +3,7 @@
 //   remember/forget  ذاكرة المساعد عن بيلي (ملف في البرنامج)
 //   remind/watch/reminders/cancel  التنبيهات والمتابعة
 //   layout       حفظ ترتيب الشبابيك المفتوحة باسم وفتحه تاني
+//   meeting      يسجّل اجتماع أو مكالمة ويكتب اللي اتقال
 //   point        يشاور لبيلي على مكان في الشاشة ويستناه يدوس عليه بنفسه
 //   باقي الأدوات  التحكم في الشاشة: فتح برنامج، صورة، ماوس، كيبورد
 // التنفيذ كله في البرنامج (main.js)؛ هنا تعريف الأدوات وتحويل النداء بس.
@@ -34,6 +35,10 @@ const TOOLS = [
   tool('layout',
     'Save or restore an arrangement of the user\'s open program windows on this computer. action "save": remember every open window (its program, position and size, and the page showing in each browser window) under name; use it when he has arranged his programs and says to save the arrangement, with the word he chose as the name (e.g. "صباح الخير"), then tell him what was saved. action "open": reopen the programs of that arrangement that are closed and put every window back in its place. action "delete" removes it, "list" shows the saved names. When the user says a saved name on its own, the app restores it by itself without asking you.',
     { action: { type: 'string', enum: ['save', 'open', 'delete', 'list'] }, name: { type: 'string' }, why },
+    ['action', 'why']),
+  tool('meeting',
+    'Record and write down a meeting or call for the user. action "start": begin recording what is said (the sound coming out of the computer plus the microphone) until he says it is over; a red recording sign stays on the character the whole time and the audio is sent to Gemini to be transcribed. Use it when he asks you to attend, record or take notes of a meeting or a call. action "stop": end the recording when he says the meeting is over; the result tells you where the full text is so you can summarise it.',
+    { action: { type: 'string', enum: ['start', 'stop'] }, why },
     ['action', 'why']),
   tool('open',
     'Open an app, website or file on the user\'s Windows desktop, e.g. "chrome", "notepad", "calc", "https://youtube.com", "C:\\Users\\Pc\\Desktop\\report.xlsx". The on-screen character walks to the window that opens. Use this instead of Bash whenever the user asks to open something.',

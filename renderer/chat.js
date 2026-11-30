@@ -20,6 +20,7 @@ const TOOLS = {
   mcp__deskpet__click: 'يدوس على الشاشة',
   mcp__deskpet__scroll: 'يقلّب الصفحة',
   mcp__deskpet__point: 'يشاور على الشاشة',
+  mcp__deskpet__meeting: 'تسجيل الاجتماع',
   mcp__deskpet__type: 'يكتب بالكيبورد',
   mcp__deskpet__key: 'يدوس زرار',
   mcp__deskpet__remind: 'ظبط تنبيه',
@@ -191,6 +192,69 @@ async function startListening() {
   setListening(true);
 }
 
+// تسجيل الاجتماع: صوت الجهاز (اللي بيقوله الطرف التاني في السماعة) والمايك في تسجيل واحد، بيتقطّع حتت وكل حتة فيها كلام تتبعت تتكتب
+let meetingOver = null; // لو بيسجّل: دالة بتقفل وتبعت آخر حتة
+async function recordMeeting(partMs, quietMs) {
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  let system = null;
+  try {
+    system = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
+    system.getVideoTracks().forEach((track) => track.stop()); // الصورة مش مطلوبة
+  } catch {
+    // صوت الجهاز مش متاح على النظام ده: نكمّل بالمايك
+  }
+  const heard = !!system && system.getAudioTracks().length > 0;
+  const ctx = new AudioContext();
+  const mix = ctx.createMediaStreamDestination();
+  const meter = ctx.createAnalyser();
+  for (const stream of heard ? [mic, system] : [mic]) {
+    const source = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+    source.connect(mix);
+    source.connect(meter);
+  }
+  const wave = new Float32Array(meter.fftSize);
+  let part; // الحتة اللي بتتسجّل دلوقتي
+  let last = null; // آخر حتة في الاجتماع
+  let sound = Date.now(); // آخر لحظة كان فيها صوت
+  const begin = () => {
+    const mine = { recorder: new MediaRecorder(mix.stream), chunks: [], at: Date.now(), loud: false };
+    mine.recorder.ondataavailable = (e) => mine.chunks.push(e.data);
+    mine.recorder.onstop = async () => {
+      if (mine.loud) host.meetingPart(await new Blob(mine.chunks).arrayBuffer(), mine.at); // السكوت مابيتبعتش
+      if (mine !== last) return;
+      [mic, system].forEach((stream) => stream && stream.getTracks().forEach((track) => track.stop()));
+      ctx.close();
+      host.meetingEnded();
+    };
+    mine.recorder.start();
+    part = mine;
+  };
+  const watch = setInterval(() => {
+    meter.getFloatTimeDomainData(wave);
+    const now = Date.now();
+    if (Math.sqrt(wave.reduce((sum, v) => sum + v * v, 0) / wave.length) > 0.015) {
+      part.loud = true;
+      sound = now;
+    } else if (now - sound > quietMs) {
+      sound = now; // مرة واحدة كل مدة سكوت
+      host.meetingQuiet();
+    }
+  }, 200);
+  const turn = setInterval(() => {
+    part.recorder.stop();
+    begin();
+  }, partMs);
+  meetingOver = () => {
+    meetingOver = null;
+    clearInterval(watch);
+    clearInterval(turn);
+    last = part;
+    part.recorder.stop();
+  };
+  begin();
+  if (!heard) host.meetingProblem('');
+}
+
 // النداء بالتسقيف: المايك مفتوح على طول من غير معالجة المتصفح (بتكتم الصوت الحاد)، والتحليل كله على الجهاز في clap.js
 let clapping = false; // الإعداد: يسمع للتسقيف ولا لأ
 let claps = null; // لو بيسمع دلوقتي: دالة بتقفله
@@ -252,6 +316,10 @@ host.onEvent((ev) => {
     askKey();
   } else if (ev.type === 'listen') {
     toggleListening();
+  } else if (ev.type === 'meeting') {
+    if (ev.on) recordMeeting(ev.partMs, ev.quietMs).catch((e) => host.meetingProblem(e.message));
+    else if (meetingOver) meetingOver();
+    else host.meetingEnded(); // التسجيل مابدأش أصلاً
   } else if (ev.type === 'heard') {
     add('me', esc(ev.text));
   } else if (ev.type === 'speak') {
