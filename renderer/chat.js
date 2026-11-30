@@ -190,6 +190,29 @@ async function startListening() {
   setListening(true);
 }
 
+// النداء بالتسقيف: المايك مفتوح على طول من غير معالجة المتصفح (بتكتم الصوت الحاد)، والتحليل كله على الجهاز في clap.js
+let clapping = false; // الإعداد: يسمع للتسقيف ولا لأ
+let claps = null; // لو بيسمع دلوقتي: دالة بتقفله
+async function setClaps(on) {
+  if (on === clapping) return;
+  clapping = on;
+  if (claps) claps();
+  if (!on) return;
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const ctx = new AudioContext();
+  await ctx.audioWorklet.addModule('clap.js');
+  const node = new AudioWorkletNode(ctx, 'claps', { numberOfOutputs: 0 });
+  node.port.onmessage = () => host.clapped();
+  ctx.createMediaStreamSource(stream).connect(node);
+  const stop = () => {
+    claps = null;
+    stream.getTracks().forEach((track) => track.stop());
+    ctx.close();
+  };
+  if (clapping) claps = stop;
+  else stop(); // اتقفل من القايمة وهو لسه بيفتح المايك
+}
+
 function toggleListening() {
   if (rec) rec();
   else if (!busy) startListening().catch((e) => add('note', `المايك: ${esc(e.message)}`));
@@ -200,6 +223,7 @@ host.onEvent((ev) => {
     const folder = ev.cwd.split(/[\\/]/).filter(Boolean).pop();
     document.getElementById('meta').textContent = `${folder} · ${ev.mode}`;
     document.getElementById('meta').title = ev.cwd;
+    setClaps(ev.claps).catch((e) => add('note', `المايك: ${esc(e.message)}`));
   } else if (ev.type === 'text') {
     add('bot', md(ev.text));
   } else if (ev.type === 'tool') {

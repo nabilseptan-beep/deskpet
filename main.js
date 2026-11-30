@@ -73,7 +73,8 @@ app.setAppUserModelId('com.nabilseptan.deskpet');
 const LOGIN = { path: process.execPath, args: app.isPackaged ? [] : [__dirname] };
 // كلمة النداء: محرك ويندوز بيسمعها بالإنجليزي، فلازم تتكتب بحروف إنجليزي (أكتر من صيغة بينهم |).
 // beely = "بيلي" بالنطق العربي؛ من غيرها المحرك بيفوّت نص المرات لما الكلمة تتقال بلكنة.
-const WAKES = [['', 'مقفولة'], ['jarvis', 'Jarvis'], ['computer', 'Computer'], ['billy|ya billy|hey billy|beely|ya beely', 'بيلي / Billy']];
+// clap = تسقيفتين بدل الكلمة: بيتسمعوا في شباك الشات (renderer/clap.js) مش بمحرك ويندوز.
+const WAKES = [['', 'مقفول'], ['clap', 'تسقيفتين'], ['jarvis', 'Jarvis'], ['computer', 'Computer'], ['billy|ya billy|hey billy|beely|ya beely', 'بيلي / Billy']];
 const SELFTEST = process.argv.includes('--selftest');
 
 let win;
@@ -455,6 +456,7 @@ const chatConfig = () => toChat({
   type: 'config',
   mode: MODES.find((m) => m[0] === settings.mode)[1],
   cwd: settings.cwd,
+  claps: settings.wake === 'clap',
 });
 
 // يظهر الشات من غير ما ياخد الكيبورد من البرنامج اللي بيلي شغال عليه
@@ -824,11 +826,19 @@ function playChunk(pcm) {
   toChat({ type: 'speak', audio: pcm });
 }
 
+// سمع النداء (كلمة أو تسقيفتين): يبدأ يسجّل الطلب، إلا لو مشغول أو هو نفسه اللي بيتكلم
+function called() {
+  if (job || listening || Date.now() < quietUntil + 500) return;
+  quietUntil = Date.now() + 1000; // لو كرر النداء ورا بعض مايبدأش يسمع مرتين
+  send({ react: true });
+  toggleListen();
+}
+
 // بيشغّل (أو يقفل) السمع لكلمة النداء حسب الإعداد. الصوت بيتحلل على الجهاز، ومفيش حاجة بتتبعت بره قبل النداء.
 function startWake(tries = 0) {
   if (waker) waker.kill();
   waker = null;
-  if (!settings.wake) return;
+  if (!settings.wake || settings.wake === 'clap') return; // التسقيف بيسمعه شباك الشات (chatConfig بيبلّغه)
   const script = path.join(__dirname, 'wake.ps1');
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Phrase', settings.wake], { windowsHide: true });
   waker = child;
@@ -837,11 +847,7 @@ function startWake(tries = 0) {
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => { problem += chunk; });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
-    // سمع النداء: يبدأ يسجّل الطلب، إلا لو مشغول أو هو نفسه اللي بيتكلم
-    if (!line.startsWith('WAKE') || job || listening || Date.now() < quietUntil + 500) return;
-    quietUntil = Date.now() + 1000; // لو كرر النداء ورا بعض مايبدأش يسمع مرتين
-    send({ react: true });
-    toggleListen();
+    if (line.startsWith('WAKE')) called();
   });
   child.on('close', () => {
     if (waker !== child || quitting) return; // اتقفل أو اتبدّل بقصد
@@ -945,7 +951,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • كليك على الكاركتر: يفتح الشات أو يقفله. اكتب طلبك ودوس Enter.
 • اسحبه بالماوس لأي مكان على الشاشة.
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
-• بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو كلمة النداء شغالة قولها، استنى النغمة الطالعة، وبعدين قول طلبك.
+• بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
@@ -1019,7 +1025,7 @@ function menuTemplate() {
     {
       label: 'الصوت',
       submenu: [
-        { label: 'كلمة النداء', submenu: setting('wake', WAKES, startWake) },
+        { label: 'النداء', submenu: setting('wake', WAKES, startWake) },
         { type: 'separator' },
         { label: 'صوت مصري (اللهجة ثابتة)', submenu: setting('voice', voice.EGYPTIAN) },
         { label: 'صوت عام (اللهجة بتتغير)', submenu: setting('voice', voice.VOICES.map((name) => [name, name])) },
@@ -1353,6 +1359,7 @@ ipcMain.on('chat:send', (_e, text) => {
 });
 
 ipcMain.on('voice:listen', toggleListen);
+ipcMain.on('voice:clapped', called);
 ipcMain.on('voice:test', testVoice);
 ipcMain.on('voice:listening', (_e, on) => {
   listening = on;

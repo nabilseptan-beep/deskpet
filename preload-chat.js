@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('chatHost', {
   listen: () => ipcRenderer.send('voice:listen'),
   listening: (on) => ipcRenderer.send('voice:listening', on),
   heard: (audio) => ipcRenderer.send('voice:heard', audio),
+  clapped: () => ipcRenderer.send('voice:clapped'),
   saveKey: (key) => ipcRenderer.invoke('voice:key', key),
   testVoice: () => ipcRenderer.send('voice:test'),
   dropped: (files) => ipcRenderer.send('pet:drop', files.map((file) => webUtils.getPathForFile(file)).filter(Boolean)),
