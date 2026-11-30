@@ -3,6 +3,7 @@
 //   remember/forget  ذاكرة المساعد عن بيلي (ملف في البرنامج)
 //   remind/watch/reminders/cancel  التنبيهات والمتابعة
 //   layout       حفظ ترتيب الشبابيك المفتوحة باسم وفتحه تاني
+//   learn        يتفرّج على بيلي وهو بيعمل شغلانة مرة، يحفظها خطوات، ويكررها بعدين
 //   meeting      يسجّل اجتماع أو مكالمة ويكتب اللي اتقال
 //   point        يشاور لبيلي على مكان في الشاشة ويستناه يدوس عليه بنفسه
 //   باقي الأدوات  التحكم في الشاشة: فتح برنامج، صورة، ماوس، كيبورد
@@ -35,6 +36,10 @@ const TOOLS = [
   tool('layout',
     'Save or restore an arrangement of the user\'s open program windows on this computer. action "save": remember every open window (its program, position and size, and the page showing in each browser window) under name; use it when he has arranged his programs and says to save the arrangement, with the word he chose as the name (e.g. "صباح الخير"), then tell him what was saved. action "open": reopen the programs of that arrangement that are closed and put every window back in its place. action "delete" removes it, "list" shows the saved names. When the user says a saved name on its own, the app restores it by itself without asking you.',
     { action: { type: 'string', enum: ['save', 'open', 'delete', 'list'] }, name: { type: 'string' }, why },
+    ['action', 'why']),
+  tool('learn',
+    'Learn a task by watching the user do it once, then repeat it later. action "start": begin watching his screen and where he clicks (never what he types) while he does the task; a sign stays on the character. action "stop": stop watching; the result shows each click in order with a picture of the screen just before it, so you can write the task as clear numbered steps in Egyptian Arabic (what to open, what to click by its name, what gets typed or chosen), then call action "save" with the name he chose and those steps. action "do": get the saved steps of name so you carry them out now with the screen tools, looking at the screen before every click. action "delete" removes a saved task.',
+    { action: { type: 'string', enum: ['start', 'stop', 'save', 'do', 'delete'] }, name: { type: 'string' }, steps: { type: 'string', description: 'For save: the numbered steps, one per line' }, why },
     ['action', 'why']),
   tool('meeting',
     'Record and write down a meeting or call for the user. action "start": begin recording what is said (the sound coming out of the computer plus the microphone) until he says it is over; a red recording sign stays on the character the whole time and the audio is sent to Gemini to be transcribed. Use it when he asks you to attend, record or take notes of a meeting or a call. action "stop": end the recording when he says the meeting is over; the result tells you where the full text is so you can summarise it.',

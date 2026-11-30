@@ -49,6 +49,9 @@ const POINT_WAIT_MS = 60000; // بيستنى بيلي يدوس على اللي �
 // تسجيل الاجتماع: كل دقيقتين حتة بتتبعت تتكتب، و10 دقايق سكوت = الاجتماع خلص (المتغيرين للاختبار بس)
 const MEETING_PART_MS = Number(process.env.DESKPET_MEETING_PART_MS) || 120000;
 const MEETING_QUIET_MS = Number(process.env.DESKPET_MEETING_QUIET_MS) || 600000;
+// "اتعلّم مني": أقصى عدد دوسات في الشغلانة، وأقصى مدة للفرجة (المتغير للاختبار بس)
+const LESSON_STEPS = 15;
+const LESSON_MS = Number(process.env.DESKPET_LESSON_MS) || 300000;
 const WIN_H = 320;
 const CHAT_W = 380;
 const CHAT_H = 500;
@@ -135,6 +138,7 @@ let schedule = null; // التنبيهات والمتابعة (tasks.js)، بت�
 let quietUntil = 0; // النداء بيتجاهل لحد الوقت ده + نص ثانية: الكاركتر نفسه بيتكلم، أو النداء لسه مسموع حالاً
 let dropped = { paths: [], until: 0 }; // ملفات بيلي رماها عليه، مستنية الطلب الجاي
 let historyFile = ''; // آخر طلبات بيلي (سطر لكل طلب): ملخص الصبح بيعرف منه كان شغال على إيه
+let skillsFile = ''; // الشغلانات اللي اتعلّمها على الجهاز ده: { الاسم: الخطوات }
 let layoutsFile = ''; // ترتيبات الشبابيك المحفوظة على الجهاز ده: { الاسم: [شبابيك] }
 
 // حياته مع بيلي: بيبص كل شوية بيلي موجود ولا لأ، وإيه الشباك اللي قدامه
@@ -181,7 +185,7 @@ const place = () => {
 function send(extra) {
   if (!win || win.isDestroyed()) return;
   // وهو رايح لمكان (go) بيترسم ماشي
-  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: !!meeting, ...extra });
+  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: meeting ? 'بيسجّل' : lesson ? 'بيتعلّم' : '', ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -517,6 +521,7 @@ function startToolServer() {
       try {
         if (tool === 'layout') done(await layoutTool(args));
         else if (tool === 'meeting') done(say(args.action === 'start' ? startMeeting() : await stopMeeting()));
+        else if (tool === 'learn') done(await learnTool(args));
         else done(await screenTool(tool, args));
       } catch (e) {
         done({ content: [{ type: 'text', text: `ماتنفذش: ${e.message}` }], isError: true });
@@ -687,6 +692,22 @@ function visit(t) {
   if (cx < r.x - WIN_W || cx > r.x + r.width + WIN_W) goToWindow(r);
 }
 
+// الكاركتر والشات يستخبوا من أي صورة للشاشة (أو يرجعوا)
+function hide(on) {
+  win.setContentProtection(on);
+  chatWin.setContentProtection(on);
+}
+
+// صورة شاشة كاملة بمقاسها الحقيقي
+async function grab(display) {
+  const b = display.bounds;
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: Math.round(b.width * display.scaleFactor), height: Math.round(b.height * display.scaleFactor) },
+  });
+  return (sources.find((src) => src.display_id === String(display.id)) || sources[0]).thumbnail;
+}
+
 async function screenshot() {
   const t = await desk.call({ op: 'target' });
   visit(t);
@@ -698,16 +719,10 @@ async function screenshot() {
   const y0 = Math.max(r.y, b.y);
   const w = Math.min(r.x + r.width, b.x + b.width) - x0;
   const h = Math.min(r.y + r.height, b.y + b.height) - y0;
-  // الكاركتر والشات مايظهروش في الصورة
-  win.setContentProtection(true);
-  chatWin.setContentProtection(true);
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width: Math.round(b.width * display.scaleFactor), height: Math.round(b.height * display.scaleFactor) },
-  });
-  win.setContentProtection(false);
-  chatWin.setContentProtection(false);
-  const full = (sources.find((src) => src.display_id === String(display.id)) || sources[0]).thumbnail;
+  // الكاركتر والشات مايظهروش في الصورة (وهو بيتعلّم هما مستخبيين أصلاً طول الفرجة)
+  hide(true);
+  const full = await grab(display);
+  hide(!!lesson);
   const f = full.getSize().width / b.width;
   const k = Math.min(1, 1568 / Math.max(w, h)); // أطول ضلع 1568 بكسل
   const img = full
@@ -791,6 +806,114 @@ async function screenTool(name, a) {
   }
 
   throw new Error(`أداة مش معروفة: ${name}`);
+}
+
+// ---------- اتعلّم مني ----------
+// بيتفرّج على بيلي وهو بيعمل شغلانة: صورة للشاشة كل شوية، ومع كل دوسة بيحفظ الصورة اللي قبلها ومكان الدوسة (الكيبورد مابيتسجّلش).
+// المساعد بيكتب من ده خطوات بالكلام، وهي اللي بتتحفظ وتتنفذ بعدين.
+let lesson = null; // الفرجة الشغالة: { steps, frame, timer, until }
+const skills = () => (fs.existsSync(skillsFile) ? JSON.parse(fs.readFileSync(skillsFile, 'utf8')) : {});
+const picture = (image) => ({ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' });
+
+function startLesson() {
+  if (lesson) return 'بتفرّج أصلاً.';
+  const mine = { steps: [], frame: null, until: Date.now() + LESSON_MS };
+  lesson = mine;
+  hide(true);
+  // آخر شكل للشاشة: الدوسة بتتحفظ بالصورة اللي قبلها، قبل ما اللي داس عليه يتغيّر
+  const look = async () => {
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const image = await grab(display);
+    if (lesson === mine) mine.frame = { image, display };
+  };
+  mine.timer = setInterval(() => {
+    if (Date.now() > mine.until) return endLesson('عدّى وقت كتير، ف');
+    look();
+  }, 700);
+  look();
+  (async () => {
+    for (let fresh = true; lesson === mine; fresh = false) {
+      const at = await desk.call({ op: 'waitclick', ms: 1000, fresh });
+      if (!at || lesson !== mine || !mine.frame) continue;
+      const p = screen.screenToDipPoint(at);
+      const mineToo = [win, chatWin].some((w) => { const r = w.getBounds(); return w.isVisible() && p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height; });
+      if (mineToo) continue; // دوسة على الكاركتر أو الشات مش من الشغلانة
+      const { image, display } = mine.frame;
+      const b = display.bounds;
+      const f = image.getSize().width / b.width;
+      const k = Math.min(1, 768 / Math.max(b.width, b.height));
+      // حتة مكبّرة حوالين الدوسة: فيها اسم اللي اتداس عليه
+      const cx = Math.max(0, Math.min(b.width - 320, p.x - b.x - 160));
+      const cy = Math.max(0, Math.min(b.height - 220, p.y - b.y - 110));
+      const step = {
+        x: Math.round((p.x - b.x) * k),
+        y: Math.round((p.y - b.y) * k),
+        size: `${Math.round(b.width * k)}×${Math.round(b.height * k)}`,
+        full: image.resize({ width: Math.round(b.width * k) }).toJPEG(70),
+        near: image.crop({ x: Math.round(cx * f), y: Math.round(cy * f), width: Math.round(320 * f), height: Math.round(220 * f) }).resize({ width: 320 }).toJPEG(80),
+      };
+      await sleep(250); // الشباك اللي اتداس فيه بقى هو اللي قدام
+      step.title = (await desk.call({ op: 'target' })).title;
+      if (lesson !== mine) break;
+      mine.steps.push(step);
+      send({ react: true });
+      if (mine.steps.length >= LESSON_STEPS) endLesson(`وصلت ${LESSON_STEPS} دوسة، ف`);
+    }
+  })().catch((e) => endLesson(`حصلت مشكلة (${e.message})، ف`));
+  send({ emote: '👀' });
+  return 'بتفرّج دلوقتي على الشاشة وعلى أماكن الدوسات (الكيبورد مابيتسجّلش)، وعلامة "بيتعلّم" ظاهرة على الكاركتر. قول لبيلي يعمل الشغلانة مرة واحدة على مهله، ولما يخلص يقولك "خلاص" واسم ليها.';
+}
+
+// وقفت لوحدها (وقت، عدد، مشكلة): اللي اتشاف لسه محفوظ لحد ما المساعد يطلبه بـ stop
+let seen = null;
+function endLesson(why) {
+  if (!lesson) return;
+  clearInterval(lesson.timer);
+  seen = lesson;
+  lesson = null;
+  hide(false);
+  send();
+  if (!why) return;
+  revealChat();
+  toChat({ type: 'note', text: `⏹️ ${why}وقفت الفرجة. قولّي "خلاص" واسم الشغلانة عشان أحفظ اللي شفته.` });
+}
+
+async function learnTool({ action, name, steps }) {
+  if (action === 'start') return say(startLesson());
+  if (action === 'stop') {
+    if (lesson) {
+      await sleep(600); // آخر حاجة عملها تبان في الصورة الأخيرة
+      endLesson('');
+    }
+    const last = seen;
+    seen = null;
+    if (!last) return say('مش بتفرّج على حاجة.');
+    if (!last.steps.length) return say('مفيش ولا دوسة اتشافت. قول لبيلي يجرّب تاني بعد ما تبدأ الفرجة.');
+    const content = [{ type: 'text', text: `شفت ${last.steps.length} دوسة بالترتيب. لكل واحدة: صورة الشاشة قبلها (ومكان الدوسة فيها)، وبعدها حتة مكبّرة حوالين المكان. اللي اتكتب بالكيبورد مش متسجّل، بس بيبان في صورة الخطوة اللي بعدها.` }];
+    last.steps.forEach((step, i) => {
+      content.push({ type: 'text', text: `خطوة ${i + 1}: دوسة عند (${step.x}, ${step.y}) في الصورة دي (${step.size})، والشباك اللي بقى قدام بعدها: ${step.title}` }, picture(step.full), picture(step.near));
+    });
+    if (last.frame) {
+      const b = last.frame.display.bounds;
+      content.push({ type: 'text', text: 'الشاشة في الآخر:' }, picture(last.frame.image.resize({ width: Math.round(b.width * Math.min(1, 768 / Math.max(b.width, b.height))) }).toJPEG(70)));
+    }
+    content.push({ type: 'text', text: 'اكتب الشغلانة خطوات مرقمة بأسماء الحاجات (مش بالإحداثيات) واحفظها بـ action=save بالاسم اللي بيلي قاله.' });
+    return { content };
+  }
+  const all = skills();
+  const key = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!key) return say('لازم اسم للشغلانة');
+  if (action === 'save') {
+    if (!String(steps || '').trim()) return say('لازم الخطوات');
+    fs.writeFileSync(skillsFile, JSON.stringify({ ...all, [key]: String(steps).trim() }, null, 1));
+    return say(`اتحفظت شغلانة «${key}». لما بيلي يطلبها هتتنفذ بخطواتها.`);
+  }
+  const found = Object.keys(all).find((n) => plain(n) === plain(key));
+  if (!found) return say(`مفيش شغلانة بالاسم ده. الموجود: ${Object.keys(all).join('، ') || 'ولا واحدة'}`);
+  if (action === 'do') return say(`خطوات «${found}»:\n${all[found]}\n\nنفّذها دلوقتي بأدوات الشاشة: خد screenshot قبل كل دوسة ودوّر على الحاجة باسمها، ولو الشاشة مش زي المتوقع وقّف وقول لبيلي.`);
+  delete all[found];
+  fs.writeFileSync(skillsFile, JSON.stringify(all, null, 1));
+  return say(`اتمسحت شغلانة «${found}».`);
 }
 
 // ---------- يحضر الاجتماع ----------
@@ -1089,6 +1212,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
+• اتعلّم مني: قوله "اتعلّم مني" واعمل الشغلانة قدامه مرة، وبعدين قوله "خلاص، سمّيها كذا". بعد كده "اعمل كذا" وهو يكررها. بيتفرّج على الشاشة وأماكن الدوسات بس، مش على اللي بتكتبه.
 • الاجتماعات: قوله "احضر الاجتماع" (أو من القايمة) وهو يسجّل ويكتب اللي بيتقال، ولما تقوله "الاجتماع خلص" يديك ملخص والمطلوب من كل واحد. طول التسجيل علامة "بيسجّل" ظاهرة عليه.
 • علّمني: اسأله "فين كذا؟" أو "أعمل كذا إزاي؟" وهو يروح يشاورلك على المكان خطوة خطوة، وإنت اللي تدوس.
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
@@ -1134,6 +1258,7 @@ function menuTemplate() {
       ? { label: `خلّص الاجتماع (بيسجّل من ${Math.round((Date.now() - meeting.began) / 60000)} د)`, click: () => finishMeeting('') }
       : { label: 'احضر الاجتماع', click: meetingFromMenu },
     { type: 'separator' },
+    { label: 'اللي اتعلّمه', submenu: Object.keys(skills()).length ? Object.keys(skills()).map((label) => ({ label, click: () => ask(`اعمل ${label}`, false) })) : [{ label: 'قوله "اتعلّم مني" واعمل الشغلانة قدامه مرة', enabled: false }] },
     { label: 'ترتيب الشبابيك', submenu: Object.keys(layouts()).length ? Object.keys(layouts()).map((label) => ({ label, click: () => job || runLayout(label, false) })) : [{ label: 'رتب برامجك وقوله "احفظ الترتيب ده لصباح الخير"', enabled: false }] },
     {
       label: 'التنبيهات والمتابعة',
@@ -1470,7 +1595,7 @@ function ask(text, byVoice, auto = false) {
     mode: settings.mode,
     sessionId,
     mcpConfig: mcpConfigFile,
-    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالجهاز ده: ${site() || 'مش محدد (بيتحدد من القايمة ← الإعدادات ← الجهاز ده)'} (اسم الكمبيوتر ${os.hostname()})\n\nترتيبات الشبابيك المحفوظة على الجهاز ده: ${Object.keys(layouts()).join('، ') || '(مفيش)'}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
+    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالجهاز ده: ${site() || 'مش محدد (بيتحدد من القايمة ← الإعدادات ← الجهاز ده)'} (اسم الكمبيوتر ${os.hostname()})\n\nترتيبات الشبابيك المحفوظة على الجهاز ده: ${Object.keys(layouts()).join('، ') || '(مفيش)'}\n\nالشغلانات اللي اتعلّمتها على الجهاز ده: ${Object.keys(skills()).join('، ') || '(مفيش)'}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
     onEvent: onBrainEvent,
   });
   wake();
@@ -1569,6 +1694,7 @@ if (!app.requestSingleInstanceLock()) {
     voiceKeyFile = path.join(app.getPath('userData'), 'voice.key');
     historyFile = path.join(app.getPath('userData'), 'history.txt');
     layoutsFile = path.join(app.getPath('userData'), 'layouts.json');
+    skillsFile = path.join(app.getPath('userData'), 'skills.json');
     globalShortcut.register(HOTKEY, toggleListen);
     globalShortcut.register(LOOK_HOTKEY, lookAndListen);
     if (app.isPackaged) { // النسخة المتسطبة بس: بعد 20 ثانية من الفتح، وكل 6 ساعات

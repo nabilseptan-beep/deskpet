@@ -5,6 +5,7 @@ const host = window.petHost;
 const cur = { skin: null, state: 'idle', dir: 1 };
 const emote = document.getElementById('emote');
 const saying = document.getElementById('say');
+const rec = document.getElementById('rec');
 let emoteTimer = 0;
 let actTimer = 0;
 
@@ -52,7 +53,9 @@ function apply(d) {
   if (cur.dir < 0 && state === 'walk') cls.push('dir-l');
   if (d.air) cls.push('air');
   if (d.listening) cls.push('listening');
-  if (d.recording) cls.push('recording');
+  // علامة ثابتة وهو بيسجّل اجتماع أو بيتعلّم شغلانة
+  if (d.recording !== undefined) rec.textContent = d.recording;
+  if (rec.textContent) cls.push('recording');
   stage.className = cls.join(' ');
 
   if (skin.is3d) Pet3D.show(cur.skin, skin, state, cur.dir);
