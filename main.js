@@ -51,7 +51,7 @@ const SPEED = 110; // بكسل في الثانية
 const GRAVITY = 2400; // بكسل في الثانية²
 const SIT_AFTER_MS = 25 * 1000; // يتمشى شوية من غير شغل وبعدين يروح يقعد على مكتبه
 const NAP_AFTER_MS = 150 * 1000; // وبعد دقيقتين ونص من غير شغل ينام عليه
-// أجهزة بيلي باسم الكمبيوتر: كل نسخة بتعرف منه هي في المكتب ولا البيت (وبيتغير من القايمة ← الجهاز ده)
+// أجهزة بيلي باسم الكمبيوتر: كل نسخة بتعرف منه هي في المكتب ولا البيت (وبيتغير من القايمة ← الإعدادات ← الجهاز ده)
 const PLACES = { 'nabil-septan': 'المكتب', 'nabil-officepc': 'البيت' };
 const DROP_KEEP_MS = 5 * 60 * 1000; // الملفات المرمية عليه بتفضل معاه لحد أول طلب، ولحد 5 دقايق
 const LIFE_EVERY_MS = 5000; // كل قد إيه بيبص بيلي بيعمل إيه
@@ -622,7 +622,7 @@ async function layoutTool({ action, name }) {
   if (action === 'save') {
     const items = await saveLayout(key);
     const auto = !app.isPackaged || app.getLoginItemSettings(LOGIN).openAtLogin;
-    return say(`اتحفظ ترتيب «${key}» (${items.length}):\n${items.map((w) => `- ${appName(w)}: ${w.title}`).join('\n')}\nلما بيلي يقول «${key}» لوحدها هيتفتح في أماكنه على طول.${auto ? '' : '\nوقول لبيلي: البرنامج مش مظبوط يفتح مع الكمبيوتر؛ لو عايزه يفتح لوحده: القايمة ← يشتغل مع فتح الويندوز.'}`);
+    return say(`اتحفظ ترتيب «${key}» (${items.length}):\n${items.map((w) => `- ${appName(w)}: ${w.title}`).join('\n')}\nلما بيلي يقول «${key}» لوحدها هيتفتح في أماكنه على طول.${auto ? '' : '\nوقول لبيلي: البرنامج مش مظبوط يفتح مع الكمبيوتر؛ لو عايزه يفتح لوحده: القايمة ← الإعدادات ← يشتغل مع فتح الويندوز.'}`);
   }
   const found = Object.keys(all).find((n) => plain(n) === plain(key));
   if (!found) return say(`مفيش ترتيب بالاسم ده. الموجود: ${Object.keys(all).join('، ') || 'ولا واحد'}`);
@@ -931,8 +931,8 @@ const HELP = `**إزاي تستخدم بيلي**
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
 • ترتيب الشبابيك: افتح برامجك ورتبها وقوله "احفظ الترتيب ده لصباح الخير". بعدها "صباح الخير" لوحدها تفتحهم في أماكنهم (وموجودين في القايمة).
-• ملخص الصبح: مرة في اليوم بيقولك التنبيهات الشغالة وآخر حاجة كنت بتطلبها. بيتقفل من القايمة، وآخر طلباتك محفوظة في history.txt جنب ملف الذاكرة.
-• الصلاحيات: من القايمة تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
+• ملخص الصبح: مرة في اليوم بيقولك التنبيهات الشغالة وآخر حاجة كنت بتطلبها. بيتقفل من القايمة ← الإعدادات، وآخر طلباتك محفوظة في history.txt جنب ملف الذاكرة.
+• الصلاحيات: من القايمة ← الإعدادات تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
 • الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة.
 • البرنامج شغال في الخلفية طول الوقت، وبيتقفل من القايمة ← خروج.`;
@@ -960,21 +960,13 @@ function menuTemplate() {
   }));
   const stroll = () => { wake(); idleUntil = 0; };
   const nap = () => walkTo(homeX(), 'sleep');
+  // الترتيب: اللي بيتعمل كل يوم فوق، بعده حاجات بيلي المحفوظة، بعده الإعدادات في 3 مجموعات، وآخر حاجة البرنامج نفسه
   return [
+    ...(update ? [{ label: `حدّث للإصدار ${update.version}`, click: installUpdate }, { type: 'separator' }] : []),
     { label: chatOpen() ? 'اقفل الشات' : 'افتح الشات', click: toggleChat },
     { label: `كلّمني بالصوت (${HOTKEY.replace('Control', 'Ctrl')})`, click: toggleListen },
     { label: `بص على اللي قدامي (${LOOK_HOTKEY.replace('Control', 'Ctrl')})`, click: lookAndListen },
-    {
-      label: 'الصلاحيات',
-      submenu: MODES.map(([value, label]) => ({
-        label,
-        type: 'radio',
-        checked: settings.mode === value,
-        click: () => pickMode(value),
-      })),
-    },
-    { label: 'فولدر الشغل…', click: pickFolder },
-    { label: 'الذاكرة…', click: () => shell.openPath(memoryFile) },
+    { type: 'separator' },
     { label: 'ترتيب الشبابيك', submenu: Object.keys(layouts()).length ? Object.keys(layouts()).map((label) => ({ label, click: () => job || runLayout(label, false) })) : [{ label: 'رتب برامجك وقوله "احفظ الترتيب ده لصباح الخير"', enabled: false }] },
     {
       label: 'التنبيهات والمتابعة',
@@ -988,33 +980,57 @@ function menuTemplate() {
         }))]
         : [{ label: 'مفيش حاجة شغالة', enabled: false }],
     },
+    { label: 'الذاكرة…', click: () => shell.openPath(memoryFile) },
+    { type: 'separator' },
+    {
+      label: 'الكاركتر',
+      submenu: [
+        { label: 'شكل كرتون', submenu: skinItems('') },
+        { label: 'شكل 3D', submenu: skinItems('3d-', [...LOOKS, ...ONLY_3D]) },
+        { label: 'الحجم', submenu: setting('size', SIZES) },
+        { type: 'separator' },
+        { label: 'اتمشى', click: () => (air ? drop(stroll) : stroll()) },
+        { label: 'نام', click: () => (air ? drop(nap) : nap()) },
+        ...(screen.getAllDisplays().length > 1 ? [{ label: 'روح الشاشة التانية', click: nextScreen }] : []),
+        { type: 'separator' },
+        { label: 'يرجع الأرض بعد', submenu: setting('returnAfter', RETURNS) },
+      ],
+    },
     {
       label: 'الصوت',
       submenu: [
-        { label: 'مفتاح Gemini…', click: askForKey },
-        { label: 'اختبر المفتاح', click: testVoice },
         { label: 'كلمة النداء', submenu: setting('wake', WAKES, startWake) },
         { type: 'separator' },
         { label: 'صوت مصري (اللهجة ثابتة)', submenu: setting('voice', voice.EGYPTIAN) },
         { label: 'صوت عام (اللهجة بتتغير)', submenu: setting('voice', voice.VOICES.map((name) => [name, name])) },
+        { type: 'separator' },
+        { label: 'مفتاح Gemini…', click: askForKey },
+        { label: 'اختبر المفتاح', click: testVoice },
+      ],
+    },
+    {
+      label: 'الإعدادات',
+      submenu: [
+        {
+          label: 'الصلاحيات',
+          submenu: MODES.map(([value, label]) => ({
+            label,
+            type: 'radio',
+            checked: settings.mode === value,
+            click: () => pickMode(value),
+          })),
+        },
+        { label: 'فولدر الشغل…', click: pickFolder },
+        { label: 'الجهاز ده', submenu: ['المكتب', 'البيت'].map((label) => ({ label, type: 'radio', checked: site() === label, click: () => { settings.place = label; saveSettings(); } })) },
+        { type: 'separator' },
+        { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
+        { label: 'ملخص الصبح', type: 'checkbox', checked: settings.brief !== false, click: (item) => { settings.brief = item.checked; saveSettings(); } },
       ],
     },
     { type: 'separator' },
-    { label: 'شكل كرتون', submenu: skinItems('') },
-    { label: 'شكل 3D', submenu: skinItems('3d-', [...LOOKS, ...ONLY_3D]) },
-    { label: 'الحجم', submenu: setting('size', SIZES) },
-    { label: 'يرجع الأرض بعد', submenu: setting('returnAfter', RETURNS) },
-    { label: 'الجهاز ده', submenu: ['المكتب', 'البيت'].map((label) => ({ label, type: 'radio', checked: site() === label, click: () => { settings.place = label; saveSettings(); } })) },
-    { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
-    { label: 'ملخص الصبح', type: 'checkbox', checked: settings.brief !== false, click: (item) => { settings.brief = item.checked; saveSettings(); } },
-    { type: 'separator' },
-    { label: 'اتمشى', click: () => (air ? drop(stroll) : stroll()) },
-    { label: 'نام', click: () => (air ? drop(nap) : nap()) },
-    { type: 'separator' },
-    ...(screen.getAllDisplays().length > 1 ? [{ label: 'روح الشاشة التانية', click: nextScreen }] : []),
-    ...(update ? [{ label: `حدّث للإصدار ${update.version}`, click: installUpdate }] : []),
     { label: 'التعليمات', click: showHelp },
     { label: 'About', click: showAbout },
+    { type: 'separator' },
     { label: 'خروج', click: () => app.quit() },
   ];
 }
@@ -1246,7 +1262,7 @@ function ask(text, byVoice, auto = false) {
     mode: settings.mode,
     sessionId,
     mcpConfig: mcpConfigFile,
-    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالجهاز ده: ${site() || 'مش محدد (بيتحدد من القايمة ← الجهاز ده)'} (اسم الكمبيوتر ${os.hostname()})\n\nترتيبات الشبابيك المحفوظة على الجهاز ده: ${Object.keys(layouts()).join('، ') || '(مفيش)'}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
+    persona: `${fs.readFileSync(path.join(__dirname, 'persona.txt'), 'utf8')}\n\nالوقت دلوقتي: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${clock(now)}\n\nالجهاز ده: ${site() || 'مش محدد (بيتحدد من القايمة ← الإعدادات ← الجهاز ده)'} (اسم الكمبيوتر ${os.hostname()})\n\nترتيبات الشبابيك المحفوظة على الجهاز ده: ${Object.keys(layouts()).join('، ') || '(مفيش)'}\n\nالذاكرة (اللي انت حافظه عن بيلي لحد دلوقتي):\n${notes().join('\n') || '(لسه فاضية)'}`,
     onEvent: onBrainEvent,
   });
   wake();
