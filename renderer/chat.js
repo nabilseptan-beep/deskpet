@@ -19,6 +19,7 @@ const TOOLS = {
   mcp__deskpet__screenshot: 'يبص على الشاشة',
   mcp__deskpet__click: 'يدوس على الشاشة',
   mcp__deskpet__scroll: 'يقلّب الصفحة',
+  mcp__deskpet__point: 'يشاور على الشاشة',
   mcp__deskpet__type: 'يكتب بالكيبورد',
   mcp__deskpet__key: 'يدوس زرار',
   mcp__deskpet__remind: 'ظبط تنبيه',

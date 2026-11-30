@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>DeskPet</title>
+<!-- الدايرة اللي الكاركتر بيشاور بيها على مكان في الشاشة: الشباك شفاف والماوس بيعدّي منه -->
+<style>
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+.ring { position: absolute; inset: 14px; border-radius: 50%; border: 5px solid #e5484d; box-shadow: 0 0 0 2px #fff, inset 0 0 0 2px #fff; animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(0.72); opacity: 0.75; } }
+</style>
+</head>
+<body><div class="ring"></div></body>
+</html>

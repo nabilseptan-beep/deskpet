@@ -3,6 +3,7 @@
 //   remember/forget  ذاكرة المساعد عن بيلي (ملف في البرنامج)
 //   remind/watch/reminders/cancel  التنبيهات والمتابعة
 //   layout       حفظ ترتيب الشبابيك المفتوحة باسم وفتحه تاني
+//   point        يشاور لبيلي على مكان في الشاشة ويستناه يدوس عليه بنفسه
 //   باقي الأدوات  التحكم في الشاشة: فتح برنامج، صورة، ماوس، كيبورد
 // التنفيذ كله في البرنامج (main.js)؛ هنا تعريف الأدوات وتحويل النداء بس.
 const http = require('http');
@@ -45,6 +46,10 @@ const TOOLS = [
     'Click at x,y (pixels in the most recent screenshot). The character goes to that spot and clicks it. Take a screenshot first, and another one afterwards to see the result.',
     { x: num, y: num, double: { type: 'boolean' }, right: { type: 'boolean' }, why },
     ['x', 'y', 'why']),
+  tool('point',
+    'Show the user where something is on his screen instead of doing it for him: the character goes to x,y (pixels in the most recent screenshot), circles that exact spot and says text, then waits until the user clicks there himself (up to 60 seconds). Use it when he asks where something is or how to do something himself, one step at a time: screenshot, point, then screenshot again and point at the next step. The result says whether he clicked.',
+    { x: num, y: num, text: { type: 'string', description: 'At most 4 Egyptian-Arabic words the character says while pointing, e.g. "دوس هنا" or "اكتب الاسم هنا"' } },
+    ['x', 'y', 'text']),
   tool('scroll',
     'Scroll the mouse wheel at x,y (pixels in the most recent screenshot).',
     { x: num, y: num, amount: { type: 'number', description: 'Wheel notches: positive scrolls down, negative up' } },

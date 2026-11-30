@@ -44,6 +44,8 @@ const RETURNS = [
   [0, 'ما يرجعش'],
 ];
 const WIN_W = 260;
+const RING = 96; // مقاس شباك الدايرة اللي بيشاور بيها
+const POINT_WAIT_MS = 60000; // بيستنى بيلي يدوس على اللي شاورله عليه
 const WIN_H = 320;
 const CHAT_W = 380;
 const CHAT_H = 500;
@@ -176,7 +178,7 @@ const place = () => {
 function send(extra) {
   if (!win || win.isDestroyed()) return;
   // وهو رايح لمكان (go) بيترسم ماشي
-  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, ...extra });
+  win.webContents.send('pet', { state: state === 'go' ? 'walk' : state, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -665,7 +667,9 @@ function keyCodes(keys) {
   });
 }
 
-let shot = null; // آخر screenshot: مكانه على الشاشة ونسبة تصغيره، عشان نحوّل إحداثيات click و scroll
+let shot = null; // آخر screenshot: مكانه على الشاشة ونسبة تصغيره، عشان نحوّل إحداثيات click و scroll و point
+let ring = null; // شباك صغير شفاف فيه دايرة بتنبض حوالين المكان اللي بيشاور عليه (الماوس بيعدّي منه)
+let pointing = ''; // اللي بيقوله وهو بيشاور (فاضي = مش بيشاور)
 const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
 const say = (text) => ({ content: [{ type: 'text', text }] });
 // المساعد بيتكلم بالبكسل الحقيقي، وElectron بمقاس الشاشة بعد التكبير
@@ -713,8 +717,41 @@ async function screenshot() {
   };
 }
 
+// بيشاور لبيلي على مكان: يقف جنبه، دايرة حواليه، ويستنى لحد ما بيلي يدوس هناك بنفسه (أو دقيقة، أو الطلب يتوقف)
+async function point(a) {
+  if (!shot) return say('خد screenshot الأول عشان الإحداثيات.');
+  const p = { x: Math.round(shot.x + a.x / shot.k), y: Math.round(shot.y + a.y / shot.k) };
+  await sleep(goBeside(p) + 60);
+  if (!ring) {
+    ring = new BrowserWindow({ width: RING, height: RING, frame: false, transparent: true, resizable: false, hasShadow: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false });
+    ring.setIgnoreMouseEvents(true);
+    await ring.loadFile(path.join(__dirname, 'renderer', 'ring.html'));
+  }
+  ring.setBounds({ x: p.x - RING / 2, y: p.y - RING / 2, width: RING, height: RING });
+  ring.showInactive();
+  pointing = `${chatRight ? '👈' : '👉'} ${a.text}`; // واقف يمين المكان = بيشاور شمال
+  send({ react: true });
+  const mine = job;
+  const until = Date.now() + POINT_WAIT_MS;
+  let clicked = false;
+  try {
+    for (let fresh = true; !clicked && job === mine && Date.now() < until; fresh = false) {
+      const at = await desk.call({ op: 'waitclick', ms: 1000, fresh });
+      if (!at) continue;
+      const d = screen.screenToDipPoint(at);
+      clicked = Math.hypot(d.x - p.x, d.y - p.y) <= RING / 2; // دوسة في حتة تانية مابتتحسبش
+    }
+  } finally {
+    ring.hide();
+    pointing = '';
+    send();
+  }
+  return say(clicked ? 'بيلي داس على المكان. لو لسه في خطوة خد screenshot وشاور عليها.' : 'عدّت دقيقة وبيلي مادسش على المكان.');
+}
+
 async function screenTool(name, a) {
   if (name === 'screenshot') return screenshot();
+  if (name === 'point') return point(a);
 
   if (name === 'click' || name === 'scroll') {
     if (!shot) return say('خد screenshot الأول عشان الإحداثيات.');
@@ -953,6 +990,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
+• علّمني: اسأله "فين كذا؟" أو "أعمل كذا إزاي؟" وهو يروح يشاورلك على المكان خطوة خطوة، وإنت اللي تدوس.
 • اختصارات: قوله "لما أقول صباح الخير افتح كذا وكذا" وهو يحفظها، وبعدها الكلمة لوحدها تكفي.
 • ملفات: اسحب ملف أو فولدر وارميه عليه (أو على الشات) وقوله عايز إيه.
 • ترتيب الشبابيك: افتح برامجك ورتبها وقوله "احفظ الترتيب ده لصباح الخير". بعدها "صباح الخير" لوحدها تفتحهم في أماكنهم (وموجودين في القايمة).

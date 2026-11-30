@@ -4,6 +4,7 @@ const svg = document.getElementById('pet');
 const host = window.petHost;
 const cur = { skin: null, state: 'idle', dir: 1 };
 const emote = document.getElementById('emote');
+const saying = document.getElementById('say');
 let emoteTimer = 0;
 let actTimer = 0;
 
@@ -45,16 +46,22 @@ function apply(d) {
   if (d.scale) document.documentElement.style.setProperty('--scale', d.scale);
 
   const skin = SKINS[cur.skin];
-  const cls = [`skin-${cur.skin}`, `s-${cur.state}`, `prop-${skin.prop}`];
+  const state = d.say ? 'idle' : cur.state; // وهو بيشاور واقف، مش قاعد على مكتبه
+  const cls = [`skin-${cur.skin}`, `s-${state}`, `prop-${skin.prop}`];
   if (skin.float) cls.push('float');
-  if (cur.dir < 0 && cur.state === 'walk') cls.push('dir-l');
+  if (cur.dir < 0 && state === 'walk') cls.push('dir-l');
   if (d.air) cls.push('air');
   if (d.listening) cls.push('listening');
   stage.className = cls.join(' ');
 
-  if (skin.is3d) Pet3D.show(cur.skin, skin, cur.state, cur.dir);
+  if (skin.is3d) Pet3D.show(cur.skin, skin, state, cur.dir);
   else Pet3D.hide();
 
+  // وهو بيشاور على حاجة: الكلام فوق راسه وثابت لحد ما يخلص
+  if (d.say !== undefined) {
+    saying.textContent = d.say;
+    saying.className = d.say ? 'show' : '';
+  }
   if (d.emote) showEmote(d.emote);
   if (d.act) act(d.act);
   if (d.react) {

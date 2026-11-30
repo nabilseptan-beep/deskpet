@@ -32,7 +32,7 @@ function ask({ prompt, cwd, mode, sessionId, mcpConfig, persona, onEvent }) {
     '--permission-mode', mode,
     '--mcp-config', mcpConfig,
     '--permission-prompt-tool', 'mcp__deskpet__ask', // أي طلب إذن بيروح لـdeskpet-mcp.js
-    '--allowedTools', 'mcp__deskpet__screenshot', 'mcp__deskpet__scroll', 'mcp__deskpet__remember', 'mcp__deskpet__forget', 'mcp__deskpet__remind', 'mcp__deskpet__reminders', 'mcp__deskpet__cancel', // بص وتقليب وذاكرة وتنبيهات من غير إذن (watch بيشغّل أمر فبياخد إذن)
+    '--allowedTools', 'mcp__deskpet__screenshot', 'mcp__deskpet__scroll', 'mcp__deskpet__point', 'mcp__deskpet__remember', 'mcp__deskpet__forget', 'mcp__deskpet__remind', 'mcp__deskpet__reminders', 'mcp__deskpet__cancel', // بص وتقليب وتشاور وذاكرة وتنبيهات من غير إذن (watch بيشغّل أمر فبياخد إذن)
     '--append-system-prompt', persona,
     '--disallowedTools', 'AskUserQuestion', // مفيش حد يجاوب أسئلته التفاعلية هنا، فيسأل بالكلام العادي
   ];

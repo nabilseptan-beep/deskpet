@@ -14,6 +14,7 @@ using System.Threading;
 public static class Desk {
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
   [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
@@ -33,6 +34,8 @@ public static class Desk {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -118,6 +121,20 @@ public static class Desk {
       mouse_event(up, 0, 0, 0, UIntPtr.Zero);
       Thread.Sleep(80);
     }
+  }
+
+  // بيستنى دوسة بالزرار الشمال لحد ms وبيرجّع مكانها، أو فاضي لو مفيش. fresh = انسى أي دوسة قبل كده
+  public static int[] WaitClick(int ms, bool fresh) {
+    if (fresh) GetAsyncKeyState(1);
+    for (int t = 0; t < ms; t += 20) {
+      if ((GetAsyncKeyState(1) & 0x8001) != 0) {
+        POINT p;
+        GetCursorPos(out p);
+        return new int[] { p.X, p.Y };
+      }
+      Thread.Sleep(20);
+    }
+    return new int[0];
   }
 
   // notches: موجب = لتحت
@@ -255,6 +272,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'launch' { if ($c.aumid) { Start-Process explorer.exe "shell:AppsFolder\$($c.aumid)" } elseif ($c.args) { Start-Process $c.exe -ArgumentList $c.args } else { Start-Process $c.exe } }
       'click' { [Desk]::Click($c.x, $c.y, [bool]$c.right, [bool]$c.double) }
       'scroll' { [Desk]::Scroll($c.x, $c.y, $c.amount) }
+      'waitclick' { $at = [Desk]::WaitClick($c.ms, [bool]$c.fresh); if ($at.Length) { $r = @{ x = $at[0]; y = $at[1] } } }
       'keys' { [Desk]::Keys([int[]]$c.vks) }
       'type' { [Desk]::Type($c.text) }
       default { throw "unknown op: $($c.op)" }
