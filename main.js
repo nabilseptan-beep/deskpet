@@ -64,7 +64,9 @@ const VIDEO = /\b(YouTube|Netflix|Shahid|Prime Video|Twitch|VLC|Plex|Media Playe
 const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
 const LOOK_HOTKEY = 'Control+Alt+G'; // "بص على اللي قدامي": بيسمع السؤال، والمساعد بياخد صورة للشاشة الأول
 const LOOK = 'بيلي بيسأل عن اللي ظاهر قدامه على الشاشة دلوقتي: خد screenshot الأول وبعدين رد عليه.\n\n';
-const REPO = 'nabilseptan-beep/deskpet'; // الإصدارات الجديدة بتنزل من هنا
+const REPO = 'nabilseptan-beep/deskpet';
+const SYNC_REPO = 'nabilseptan-beep/deskpet-sync'; // ريبو خاص فيه ذاكرة بيلي المشتركة بين أجهزته
+const SYNC_EVERY_MS = 5 * 60 * 1000; // الإصدارات الجديدة بتنزل من هنا
 // التشغيل مع فتح ويندوز (نفس القيم في القراية والكتابة). من الفولدر: Electron ومعاه فولدر البرنامج. متسطب: DeskPet.exe لوحده.
 // Electron بيحط علامات التنصيص حوالين المسار بنفسه، واسم القيمة في سجل ويندوز هو الـAppUserModelId (من غيره بتبقى electron.app.Electron).
 app.setAppUserModelId('com.nabilseptan.deskpet');
@@ -500,7 +502,10 @@ function startToolServer() {
       const { tool, args } = JSON.parse(body);
       const done = (result) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
       if (tool === 'ask') return askPermission(args, res, done);
-      if (tool === 'remember' || tool === 'forget') return done(memoryTool(tool, args));
+      if (tool === 'remember' || tool === 'forget') {
+        setTimeout(syncMemory, 2000); // اللي اتحفظ أو اتمسح يوصل الجهاز التاني
+        return done(memoryTool(tool, args));
+      }
       if (['remind', 'watch', 'reminders', 'cancel'].includes(tool)) return done(scheduleTool(tool, args));
       try {
         done(tool === 'layout' ? await layoutTool(args) : await screenTool(tool, args));
@@ -772,16 +777,30 @@ function nextScreen() {
 }
 
 // ---- التحديث: الريبو خاص، فبنسأل ونحمّل عن طريق gh المتسجّل على الجهاز (لو مش موجود مفيش تحديث تلقائي) ----
-const gh = (args) => new Promise((resolve) => {
-  execFile('gh', args, { windowsHide: true, timeout: 900000 }, (error, stdout) => resolve(error ? null : stdout));
+// input (لو موجود) بيتبعت لـ gh على stdin: جسم الطلب لما يبقى أطول من اللي سطر الأوامر يشيله
+const gh = (args, input) => new Promise((resolve) => {
+  const child = execFile('gh', args, { windowsHide: true, timeout: 900000 }, (error, stdout) => resolve(error ? null : stdout));
+  if (input === undefined || !child.stdin) return;
+  child.stdin.on('error', () => {}); // gh مش موجود: الفشل بيتبلّغ من فوق
+  child.stdin.end(input);
 });
-async function checkUpdate() {
+// atStart = الفحص اللي بعد الفتح على طول: لو فيه إصدار جديد بيتسطب لوحده (بيلي لسه مابدأش شغل). الفحص الدوري بيقول ويستنى.
+async function checkUpdate(atStart) {
+  if (atStart === true) {
+    // ملفات تثبيت نزلناها قبل كده (135 ميجا الواحد): اللي إصداره مش أحدث من الشغال مالوش لازمة
+    for (const name of fs.readdirSync(app.getPath('temp'))) {
+      const old = /^deskpet-(\d[\d.]*)$/.exec(name);
+      if (!old || old[1].localeCompare(app.getVersion(), undefined, { numeric: true }) > 0) continue;
+      try { fs.rmSync(path.join(app.getPath('temp'), name), { recursive: true }); } catch (e) { /* لسه ملف التثبيت شغال: المرة الجاية */ }
+    }
+  }
   const out = await gh(['release', 'view', '-R', REPO, '--json', 'tagName']);
   const version = out && JSON.parse(out).tagName.replace(/^v/, '');
   if (!version || (update && update.version === version) || version.localeCompare(app.getVersion(), undefined, { numeric: true }) <= 0) return;
   const dir = path.join(app.getPath('temp'), `deskpet-${version}`);
   if ((await gh(['release', 'download', `v${version}`, '-R', REPO, '-p', '*.exe', '-D', dir, '--clobber'])) === null) return;
   update = { version, file: path.join(dir, fs.readdirSync(dir).find((name) => name.endsWith('.exe'))) };
+  if (atStart === true && !job && !listening) return installUpdate();
   revealChat();
   toChat({ type: 'note', text: `⬆️ إصدار جديد ${version} نزل وجاهز. سطّبه من القايمة ← حدّث للإصدار ${version}` });
 }
@@ -934,7 +953,8 @@ const HELP = `**إزاي تستخدم بيلي**
 • ملخص الصبح: مرة في اليوم بيقولك التنبيهات الشغالة وآخر حاجة كنت بتطلبها. بيتقفل من القايمة ← الإعدادات، وآخر طلباتك محفوظة في history.txt جنب ملف الذاكرة.
 • الصلاحيات: من القايمة ← الإعدادات تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
-• الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة.
+• الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة. الذاكرة (ومعاها الاختصارات) مشتركة بين أجهزتك عن طريق ريبو خاص على حسابك في GitHub.
+• التحديث: لو فيه إصدار جديد وقت الفتح بيتسطب لوحده، ولو لقاه وإنت شغال بيقولك وتسطّبه من القايمة.
 • البرنامج شغال في الخلفية طول الوقت، وبيتقفل من القايمة ← خروج.`;
 
 function showHelp() {
@@ -1197,6 +1217,47 @@ function memoryTool(name, { note }) {
   return say('اتحفظت');
 }
 
+// ---------- مزامنة الذاكرة بين أجهزة بيلي ----------
+// الملاحظات (ومعاها الاختصارات) بتتحفظ في ريبو خاص على حساب بيلي عن طريق gh، وكل جهاز بيدمج اللي عنده مع اللي هناك.
+// الدمج من غير ما حاجة تضيع: اللي على الريبو، ناقص اللي اتمسح هنا من آخر مزامنة (base)، زائد اللي اتضاف هنا.
+const mergeNotes = (base, local, remote) => [
+  ...remote.filter((line) => local.includes(line) || !base.includes(line)),
+  ...local.filter((line) => !base.includes(line) && !remote.includes(line)),
+];
+const isNote = (line) => line.startsWith('- ');
+let syncing = false;
+async function syncMemory() {
+  if (syncing) return;
+  syncing = true;
+  try {
+    const api = `repos/${SYNC_REPO}/contents/memory.txt`;
+    const listing = await gh(['api', `repos/${SYNC_REPO}/contents`]);
+    if (!listing) return; // مفيش gh أو نت أو الريبو مش موجود
+    // الملف مش موجود هناك (أول مزامنة) غير إن الطلب فشل: الفشل مايتحسبش "الذاكرة اتمسحت"
+    let file = {};
+    if (JSON.parse(listing).some((entry) => entry.name === 'memory.txt')) {
+      const got = await gh(['api', api]);
+      if (!got) return;
+      file = JSON.parse(got);
+    }
+    const remote = file.content ? Buffer.from(file.content, 'base64').toString('utf8').split('\n').filter(isNote) : [];
+    const baseFile = `${memoryFile}.synced`;
+    const base = fs.existsSync(baseFile) ? fs.readFileSync(baseFile, 'utf8').split('\n') : [];
+    const before = fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8') : '';
+    const lines = before.split(/\r?\n/);
+    const merged = mergeNotes(base, lines.filter(isNote), remote);
+    if (merged.join('\n') !== remote.join('\n')) {
+      const body = JSON.stringify({ message: `memory from ${os.hostname()}`, content: Buffer.from(`${merged.join('\n')}\n`).toString('base64'), sha: file.sha });
+      if (!(await gh(['api', '-X', 'PUT', api, '--input', '-'], body))) return; // الجهاز التاني سبق أو النت وقع: المرة الجاية
+    }
+    if ((fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8') : '') !== before) return; // اتغيرت وإحنا بنزامن: المرة الجاية
+    if (merged.join('\n') !== lines.filter(isNote).join('\n')) fs.writeFileSync(memoryFile, `${[...lines.filter((line) => !isNote(line)).join('\n').trimEnd().split('\n'), ...merged].join('\n')}\n`);
+    fs.writeFileSync(baseFile, merged.join('\n'));
+  } finally {
+    syncing = false;
+  }
+}
+
 // ---- التنبيهات والمتابعة ----
 const pad = (n) => String(n).padStart(2, '0');
 const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -1359,9 +1420,17 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.register(HOTKEY, toggleListen);
     globalShortcut.register(LOOK_HOTKEY, lookAndListen);
     if (app.isPackaged) { // النسخة المتسطبة بس: بعد 20 ثانية من الفتح، وكل 6 ساعات
-      setTimeout(checkUpdate, 20000);
+      setTimeout(checkUpdate, 20000, true);
       setInterval(checkUpdate, 6 * 3600 * 1000);
+      // أول فتحة بعد تحديث: يقول إنه اتحدّث (الإصدار اللي فات محفوظ في الإعدادات)
+      if (settings.version && settings.version !== app.getVersion()) setTimeout(() => send({ emote: `⬆️ ${app.getVersion()}` }), 6000);
+      if (settings.version !== app.getVersion()) {
+        settings.version = app.getVersion();
+        saveSettings();
+      }
     }
+    setTimeout(syncMemory, 10000);
+    setInterval(syncMemory, SYNC_EVERY_MS);
     startWake();
     createWindows();
     // أيقونة جنب الساعة: كليك شمال أو يمين عليها بيفتح نفس قايمة الكاركتر
