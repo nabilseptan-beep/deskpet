@@ -51,7 +51,7 @@ const TOOLS = [
     { action: { type: 'string', enum: ['start', 'stop'] }, why },
     ['action', 'why']),
   tool('open',
-    'Open an app, website or file on the user\'s Windows desktop, e.g. "chrome", "notepad", "calc", "https://youtube.com", "C:\\Users\\Pc\\Desktop\\report.xlsx". The on-screen character walks to the window that opens. Use this instead of Bash whenever the user asks to open something.',
+    'Open an app, website or file on the user\'s Windows desktop, e.g. "chrome", "notepad", "calc", "https://youtube.com", "C:\\Users\\Pc\\Desktop\\report.xlsx". If the app is already running, its window is brought to the front. The on-screen character walks to the window that opens. Use this instead of Bash whenever the user asks to open something.',
     { target: { type: 'string' }, args: { type: 'string', description: 'Optional command-line arguments, e.g. a URL for a browser' }, why },
     ['target', 'why']),
   tool('screenshot',

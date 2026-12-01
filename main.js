@@ -870,6 +870,8 @@ async function screenTool(name, a) {
       t = await desk.call({ op: 'target' });
       if (t.hwnd !== before) break;
     }
+    // مفيش شباك جديد جه قدام: يا البرنامج كان مفتوح أصلاً، يا ويندوز مارضيش يقدّمه (بيلي شغال على شباك تاني). نجيب شباكه قدام بنفسنا
+    if (t.hwnd === before) t = (await desk.call({ op: 'front', app: a.target })) || t;
     visit(t);
     return say(`اتفتح. الشباك اللي قدام دلوقتي: ${t.title}`);
   }

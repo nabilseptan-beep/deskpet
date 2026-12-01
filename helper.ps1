@@ -33,6 +33,9 @@ public static class Desk {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
@@ -99,16 +102,29 @@ public static class Desk {
     return s.ToString();
   }
 
-  public static void Focus(IntPtr h) {
-    if (GetForegroundWindow() == h) return;
+  // بيرجّع true لو الشباك بقى قدام فعلاً
+  public static bool Focus(IntPtr h) {
+    if (GetForegroundWindow() == h) return true;
+    if (IsIconic(h)) ShowWindow(h, 9); // متصغّر: يرجع لحجمه الأول
     SetForegroundWindow(h);
     Thread.Sleep(150);
-    if (GetForegroundWindow() == h) return;
+    if (GetForegroundWindow() == h) return true;
     // ويندوز ساعات بيرفض يبدّل الشباك: ضغطة Alt بتفك القفل
     keybd_event(0x12, 0, 0, UIntPtr.Zero);
     SetForegroundWindow(h);
     keybd_event(0x12, 0, 2, UIntPtr.Zero);
     Thread.Sleep(150);
+    if (GetForegroundWindow() == h) return true;
+    // ولو بيلي لسه شغال على شباك تاني ويندوز بيرفض برضه: نستلف طابور الإدخال بتاع الشباك اللي قدام ونبدّل من جواه
+    uint pid;
+    uint front = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    uint me = GetCurrentThreadId();
+    AttachThreadInput(me, front, true);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    AttachThreadInput(me, front, false);
+    Thread.Sleep(150);
+    return GetForegroundWindow() == h;
   }
 
   public static void Click(int x, int y, bool right, bool twice) {
@@ -235,6 +251,16 @@ function Url($h) {
 }
 
 # شبابيك البرامج المفتوحة. full = معاها اللي بيتفتح بيه كل برنامج (ملف، فولدر، صفحة المتصفح)، وده أبطأ
+# أقرب شباك لقدام لبرنامج مفتوح: بمسار الـexe كامل أو باسمه ("chrome"). مفيش = Zero
+function AppWindow($app) {
+  try { $name = [IO.Path]::GetFileNameWithoutExtension($app) } catch { return [IntPtr]::Zero }
+  foreach ($id in [Desk]::Windows()) {
+    $exe = [Desk]::App([IntPtr]$id)[0]
+    if ($exe -and ($exe -eq $app -or [IO.Path]::GetFileNameWithoutExtension($exe) -eq $name)) { return [IntPtr]$id }
+  }
+  return [IntPtr]::Zero
+}
+
 function Windows($full) {
   $lines = @{}
   $folders = @{}
@@ -264,7 +290,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $r = $null
     switch ($c.op) {
       'target' { $r = Describe ([Desk]::Target()) }
-      'focus' { $h = [Desk]::Target(); [Desk]::Focus($h); $r = Describe $h }
+      'focus' { $h = [Desk]::Target(); $null = [Desk]::Focus($h); $r = Describe $h }
+      'front' { $h = AppWindow $c.app; if ($h -ne [IntPtr]::Zero -and [Desk]::Focus($h)) { $r = Describe $h } }
       'window' { $h = [IntPtr][int64]$c.hwnd; if ([Desk]::Usable($h)) { $r = Describe $h } }
       'open' { if ($c.args) { Start-Process $c.target -ArgumentList $c.args } else { Start-Process $c.target } }
       'windows' { $r = @(Windows ([bool]$c.full)) }
