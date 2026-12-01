@@ -1173,7 +1173,23 @@ const gh = (args, input) => new Promise((resolve) => {
   child.stdin.end(input);
 });
 // atStart = الفحص اللي بعد الفتح على طول: لو فيه إصدار جديد بيتسطب لوحده (بيلي لسه مابدأش شغل). الفحص الدوري بيقول ويستنى.
-async function checkUpdate(atStart) {
+// asked = بيلي طلبه من القايمة: بيقوله النتيجة في الشات (حتى لو ده آخر إصدار)، ولو فيه جديد بيتسطب أول ما ينزل
+let checking = false;
+async function checkUpdate(atStart, asked) {
+  const tell = (text) => {
+    if (!asked) return;
+    revealChat();
+    toChat({ type: 'note', text });
+  };
+  if (checking) return tell('لسه بتأكد من التحديث، ثواني…');
+  checking = true;
+  try {
+    await findUpdate(atStart, asked, tell);
+  } finally {
+    checking = false;
+  }
+}
+async function findUpdate(atStart, asked, tell) {
   if (atStart === true) {
     // ملفات تثبيت نزلناها قبل كده (135 ميجا الواحد): اللي إصداره مش أحدث من الشغال مالوش لازمة
     for (const name of fs.readdirSync(app.getPath('temp'))) {
@@ -1184,11 +1200,17 @@ async function checkUpdate(atStart) {
   }
   const out = await gh(['release', 'view', '-R', REPO, '--json', 'tagName']);
   const version = out && JSON.parse(out).tagName.replace(/^v/, '');
-  if (!version || (update && update.version === version) || version.localeCompare(app.getVersion(), undefined, { numeric: true }) <= 0) return;
-  const dir = path.join(app.getPath('temp'), `deskpet-${version}`);
-  if ((await gh(['release', 'download', `v${version}`, '-R', REPO, '-p', '*.exe', '-D', dir, '--clobber'])) === null) return;
-  update = { version, file: path.join(dir, fs.readdirSync(dir).find((name) => name.endsWith('.exe'))) };
-  if (atStart === true && !job && !listening) return installUpdate();
+  if (!version) return tell('ماقدرتش أوصل لـGitHub: اتأكد من النت، ومن إن gh متسجّل على الجهاز.');
+  if (version.localeCompare(app.getVersion(), undefined, { numeric: true }) <= 0) return tell(`✅ ده آخر إصدار (${app.getVersion()}).`);
+  if (!update || update.version !== version) {
+    tell(`⬇️ فيه إصدار جديد ${version} (عندك ${app.getVersion()}). بنزّله، وهيتسطب لوحده أول ما يخلص.`);
+    const dir = path.join(app.getPath('temp'), `deskpet-${version}`);
+    if ((await gh(['release', 'download', `v${version}`, '-R', REPO, '-p', '*.exe', '-D', dir, '--clobber'])) === null) return tell('التنزيل ماكملش. جرّب تاني كمان شوية.');
+    update = { version, file: path.join(dir, fs.readdirSync(dir).find((name) => name.endsWith('.exe'))) };
+  } else if (!asked) {
+    return; // نزل قبل كده وبيلي عارف
+  }
+  if ((atStart === true || asked) && !job && !listening) return installUpdate();
   revealChat();
   toChat({ type: 'note', text: `⬆️ إصدار جديد ${version} نزل وجاهز. سطّبه من القايمة ← حدّث للإصدار ${version}` });
 }
@@ -1351,7 +1373,7 @@ const HELP = `**إزاي تستخدم بيلي**
 • الصلاحيات: من القايمة ← الإعدادات تختار يسألك قبل ما ينفّذ ولا ينفّذ لوحده.
 • التنبيهات: قوله "فكرني بعد ساعة" أو "قولّي لما التحميل يخلص". الشغال منها تشوفه وتلغيه من القايمة ← التنبيهات والمتابعة.
 • الذاكرة: بيحفظ لوحده اللي يهمه عنك وعن طريقتك. قوله "افتكر إن…" أو "انسى…"، واللي حافظه تشوفه وتعدّله من القايمة ← الذاكرة. الذاكرة (ومعاها الاختصارات) مشتركة بين أجهزتك عن طريق ريبو خاص على حسابك في GitHub.
-• التحديث: لو فيه إصدار جديد وقت الفتح بيتسطب لوحده، ولو لقاه وإنت شغال بيقولك وتسطّبه من القايمة.
+• التحديث: لو فيه إصدار جديد وقت الفتح بيتسطب لوحده، ولو لقاه وإنت شغال بيقولك وتسطّبه من القايمة. وفي أي وقت: القايمة ← اتأكد من التحديث، يقولك ده آخر إصدار ولا لأ ويحدّث من GitHub.
 • البرنامج شغال في الخلفية طول الوقت، وبيتقفل من القايمة ← خروج.`;
 
 function showHelp() {
@@ -1450,6 +1472,7 @@ function menuTemplate() {
       ],
     },
     { type: 'separator' },
+    { label: `اتأكد من التحديث (عندك ${app.getVersion()})`, click: () => checkUpdate(false, true) },
     { label: 'التعليمات', click: showHelp },
     { label: 'About', click: showAbout },
     { type: 'separator' },
