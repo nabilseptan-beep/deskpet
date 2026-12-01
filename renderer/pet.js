@@ -1,11 +1,13 @@
-/* global SKINS, PROPS, Pet3D */
+/* global SKINS, PROPS, OCCASIONS, Pet3D */
 const stage = document.getElementById('stage');
 const svg = document.getElementById('pet');
 const host = window.petHost;
-const cur = { skin: null, state: 'idle', dir: 1 };
+const cur = { skin: null, state: 'idle', dir: 1, mood: '', point: 0 };
 const emote = document.getElementById('emote');
 const saying = document.getElementById('say');
 const rec = document.getElementById('rec');
+const doing = document.getElementById('doing');
+const occasion = document.getElementById('occasion');
 let emoteTimer = 0;
 let actTimer = 0;
 
@@ -22,6 +24,7 @@ function showEmote(text) {
 // حركة لمرة واحدة (wave, jump, dance, stretch, look, shake): pet.css بيحركها على الكرتون والـ3D
 function act(name) {
   stage.dataset.act = name;
+  if (SKINS[cur.skin].is3d) Pet3D.act(name);
   clearTimeout(actTimer);
   actTimer = setTimeout(() => { delete stage.dataset.act; }, 2400);
 }
@@ -45,6 +48,9 @@ function apply(d) {
   if (d.state) cur.state = d.state;
   if (d.dir) cur.dir = d.dir;
   if (d.scale) document.documentElement.style.setProperty('--scale', d.scale);
+  if (d.mood !== undefined) cur.mood = d.mood;
+  // وهو بيشاور الفقاعة بتبدأ بـ👈 أو 👉: دراعه بيتمد ناحية المكان
+  if (d.say !== undefined) cur.point = d.say.startsWith('👈') ? -1 : d.say.startsWith('👉') ? 1 : 0;
 
   const skin = SKINS[cur.skin];
   const cls = [`skin-${cur.skin}`, `s-${cur.state}`, `prop-${skin.prop}`];
@@ -55,15 +61,27 @@ function apply(d) {
   // علامة ثابتة وهو بيسجّل اجتماع أو بيتعلّم شغلانة
   if (d.recording !== undefined) rec.textContent = d.recording;
   if (rec.textContent) cls.push('recording');
+  // تعبير الوش في الكرتون (m-think / m-happy / m-oops / m-sleepy)، والنايم وشه نايم وخلاص
+  if (cur.mood && cur.state !== 'sleep') cls.push(`m-${cur.mood}`);
   stage.className = cls.join(' ');
 
-  if (skin.is3d) Pet3D.show(cur.skin, skin, cur.state, cur.dir);
+  if (skin.is3d) Pet3D.show(cur.skin, skin, cur.state, cur.dir, cur.mood, cur.point);
   else Pet3D.hide();
 
   // وهو بيشاور على حاجة: الكلام فوق راسه وثابت لحد ما يخلص
   if (d.say !== undefined) {
     saying.textContent = d.say;
     saying.className = d.say ? 'show' : '';
+  }
+  // بيعمل إيه دلوقتي (🔎 بيدوّر، ⌨️ بيكتب…): علامة ثابتة فوق راسه طول ما هو شغال
+  if (d.doing !== undefined) {
+    doing.textContent = d.doing;
+    doing.className = d.doing ? 'show' : '';
+  }
+  // حاجة المناسبة اللي جنبه (فانوس، بالونات، علم…)
+  if (d.occasion !== undefined && occasion.dataset.on !== d.occasion) {
+    occasion.dataset.on = d.occasion;
+    occasion.innerHTML = OCCASIONS[d.occasion] || '';
   }
   if (d.emote) showEmote(d.emote);
   if (d.act) act(d.act);
@@ -160,7 +178,7 @@ if (host) {
   host.onUpdate(apply);
   host.ready();
 } else {
-  // معاينة في المتصفح: index.html?skin=genie&state=sleep&dir=-1&scale=1&bg=%23ddd
+  // معاينة في المتصفح: index.html?skin=genie&state=sleep&dir=-1&scale=1&bg=%23ddd&mood=think&say=👈 هنا&doing=🔎 بيدوّر&occasion=lantern&act=wave
   const q = new URLSearchParams(location.search);
   if (q.get('bg')) document.body.style.background = q.get('bg');
   apply({
@@ -168,5 +186,10 @@ if (host) {
     state: q.get('state') || 'idle',
     dir: Number(q.get('dir')) || 1,
     scale: Number(q.get('scale')) || 1,
+    mood: q.get('mood') || '',
+    say: q.get('say') || '',
+    doing: q.get('doing') || '',
+    occasion: q.get('occasion') || '',
   });
+  if (q.get('act')) setInterval(() => act(q.get('act')), 1000);
 }

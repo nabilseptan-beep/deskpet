@@ -24,6 +24,7 @@ const LOOKS = [
 const ONLY_3D = [
   ['zeus', 'زيوس'],
   ['thor', 'ثور'],
+  ['pajama', 'بيجامة'],
 ];
 const SIZES = [
   ['small', 'صغير', 0.5],
@@ -75,6 +76,18 @@ const AWAY_AFTER_S = 300; // 5 دقايق من غير ماوس ولا كيبور
 const BACK_AFTER_MS = 15 * 60 * 1000; // غاب أكتر من كده ورجع: يسلّم عليه
 const BORED_AFTER_MS = 60 * 60 * 1000; // بيلي قاعد وسايبه ساعة من غير ما يكلمه: يزهق
 const PERCH_MS = 90 * 1000; // بيقف فوق الشباك قد كده وبعدين ينط ينزل
+const PEEK_MS = 4500; // بيطل من جنب الشاشة قد كده وبعدين يرجع
+const PEEK_CHANCE = 0.1; // وهو بيتمشى: احتمال إنه يروح يطل من الجنب بدل ما يتمشى
+const MOOD_MS = 3000; // فرحته أو لخبطته بعد ما الطلب يخلص بتفضل قد كده
+// اللي بيتكتب فوق راسه وهو شغال، حسب الأداة اللي المساعد بيستخدمها
+const THINKING = '💭 بيفكر';
+const DOING = {
+  Bash: '⚙️ بينفّذ أمر', PowerShell: '⚙️ بينفّذ أمر', Write: '📝 بيكتب ملف', Edit: '📝 بيعدّل ملف', Read: '📄 بيقرا', Glob: '🔎 بيدوّر', Grep: '🔎 بيدوّر',
+  WebFetch: '🌐 على النت', WebSearch: '🌐 بيبحث', mcp__deskpet__open: '🚀 بيفتح', mcp__deskpet__screenshot: '👀 بيبص', mcp__deskpet__click: '🖱️ بيدوس',
+  mcp__deskpet__scroll: '🖱️ بيقلّب', mcp__deskpet__type: '⌨️ بيكتب', mcp__deskpet__key: '⌨️ بيدوس زرار', mcp__deskpet__meeting: '🎙️ الاجتماع',
+  mcp__deskpet__learn: '🎓 بيتعلّم', mcp__deskpet__team: '👥 بيوزّع الشغل', mcp__deskpet__remind: '⏰ تنبيه', mcp__deskpet__watch: '⏰ متابعة',
+  mcp__deskpet__remember: '🧠 بيحفظ', mcp__deskpet__forget: '🧠 بينسى', mcp__deskpet__layout: '🪟 بيرتّب',
+};
 const SEAT = 14; // رجليه نازلة قد كده على حافة الشباك
 const VIDEO = /\b(YouTube|Netflix|Shahid|Prime Video|Twitch|VLC|Plex|Media Player)\b|Disney\+|\.(mp4|mkv|avi)\b/i; // عنوان شباك فيه حاجة بتتشاف
 const HOTKEY = 'Control+Alt+B'; // "كلّمني بالصوت" من أي مكان
@@ -160,6 +173,10 @@ let perchAt = 0; // معاد السؤال الجاي عن مكان الشباك 
 let sleptAt = 0; // نام إمتى
 let napFor = 0; // وهيصحى لوحده بعد قد إيه
 let probeAt = 0; // معاد السؤال الجاي: الماوس فوق رسمة الكاركتر؟
+let doing = ''; // اللي مكتوب فوق راسه وهو شغال (فاضي = مش شغال)
+let mood = ''; // تعبير مؤقت بعد ما الطلب يخلص: happy أو oops، لحد moodUntil
+let moodUntil = 0;
+let peekUntil = 0; // بيطل من جنب الشاشة لحد إمتى
 
 function loadSettings() {
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
@@ -190,11 +207,29 @@ const place = () => {
   if (chatOpen()) positionChat(); // الشات ماشي معاه
 };
 
+// الشكل اللي بيترسم: اللي بيلي مختاره، أو في "تلقائي" حسب المكان والوقت (بدلة في المكتب، وفي البيت لبس البيت وبيجامة بعد نص الليل)
+const look = () => (settings.skin !== 'auto' ? settings.skin : site() === 'المكتب' ? '3d-boss' : night() ? '3d-pajama' : '3d-casual');
+
+// مناسبات السنة: حاجة صغيرة بتقف جنبه (فانوس في رمضان، بالونات في العيدين، علم الإمارات في عيد الاتحاد، زينة في راس السنة)
+const HIJRI = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { month: 'numeric', day: 'numeric' });
+function occasion(now = new Date()) {
+  const hijri = Object.fromEntries(HIJRI.formatToParts(now).map((part) => [part.type, Number(part.value)]));
+  const date = now.getMonth() * 100 + now.getDate(); // 1102 = 2 ديسمبر
+  if (hijri.month === 9) return 'lantern';
+  if ((hijri.month === 10 && hijri.day <= 3) || (hijri.month === 12 && hijri.day >= 10 && hijri.day <= 13)) return 'balloons';
+  if (date === 1102 || date === 1103) return 'flag';
+  if (date === 1131 || date === 1) return 'party';
+  return '';
+}
+
+// تعبيره دلوقتي: فرحان أو متلخبط بعد ما خلص، بيفكر وهو مستني المساعد، ونعسان بالليل وهو فاضي
+const feeling = () => (Date.now() < moodUntil ? mood : job ? (doing === THINKING ? 'think' : '') : night() && (state === 'idle' || state === 'sit') ? 'sleepy' : '');
+
 function send(extra) {
   if (!win || win.isDestroyed()) return;
-  // وهو رايح لمكان (go) بيترسم ماشي، ووهو بيشاور بيترسم واقف (مش قاعد على مكتبه)
-  const shown = state === 'go' ? 'walk' : state;
-  win.webContents.send('pet', { state: pointing ? 'idle' : shown, dir, skin: settings.skin, scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, recording: meeting ? 'بيسجّل' : lesson ? 'بيتعلّم' : '', ...extra });
+  // وهو رايح لمكان (go) بيترسم ماشي، ووهو بيشاور أو بيطل من جنب الشاشة بيترسم واقف (مش قاعد على مكتبه)
+  const shown = state === 'go' ? 'walk' : state === 'peek' ? 'idle' : state;
+  win.webContents.send('pet', { state: pointing ? 'idle' : shown, dir, skin: look(), scale: scale(), air: !perch && y < floorY() - 4, listening, say: pointing, doing, mood: feeling(), occasion: occasion(), recording: meeting ? 'بيسجّل' : lesson ? 'بيتعلّم' : '', ...extra });
 }
 
 // ---- حياة الكاركتر: حركات لمرة واحدة (act) وفقاعات (emote) بترسمها pet.js ----
@@ -225,7 +260,8 @@ function setState(next) {
   if (next !== 'idle') perch = null; // أي حاجة غير الوقفة العادية بتنزّله من فوق الشباك
   state = next;
   if (next === 'idle') idleUntil = Date.now() + 2000 + Math.random() * 4000;
-  send();
+  if (next === 'peek') peekUntil = Date.now() + PEEK_MS;
+  send(next === 'peek' ? { act: 'look', emote: '👀' } : undefined);
 }
 
 function walkTo(tx, then) {
@@ -238,7 +274,17 @@ function walkTo(tx, then) {
 
 function wake() {
   wakeAt = lastTouch = Date.now();
+  if (!win.isDestroyed() && x !== clampX(x)) return walkTo(x, job ? 'work' : 'idle'); // كان بيطل من بره الشاشة: يرجع جوه الأول (والشباك لسه موجود: البرنامج مش بيقفل)
   setState(job ? 'work' : 'idle');
+}
+
+// حافة الشاشة الأقرب له لو ينفع يطل منها (مفيش شاشة تانية وراها): بيرجّع مكانه هناك ونصه بره، أو null
+function peekSpot() {
+  const a = area();
+  const right = x + WIN_W / 2 > a.x + a.width / 2;
+  const edge = right ? a.x + a.width : a.x - 1;
+  const beyond = screen.getAllDisplays().some((d) => edge >= d.bounds.x && edge < d.bounds.x + d.bounds.width && d.bounds.y < a.y + a.height && d.bounds.y + d.bounds.height > a.y);
+  return beyond ? null : right ? maxX() + WIN_W / 2 : minX() - WIN_W / 2;
 }
 
 // زي wake بس من نفسه (صحي لوحده، نزل من فوق شباك): مابيتحسبش إن بيلي لمسه
@@ -353,6 +399,8 @@ function tick() {
       setState(afterArrive);
     }
     place();
+  } else if (state === 'peek') {
+    if (now > peekUntil) walkTo(x, 'idle'); // طلّ وخلاص: يرجع جوه الشاشة
   } else if (state === 'sit') {
     // قاعد على مكتبه: حاجة صغيرة كل شوية، وبعد المدة ينام عليه (بالليل أسرع). طول ما فيه فيديو بيتفرج ومابينامش.
     if (!watching && now - wakeAt > (night() ? NAP_AFTER_MS / 3 : NAP_AFTER_MS)) {
@@ -403,6 +451,12 @@ function tick() {
         const [act, emote] = pick(bored() ? BORED_FIDGETS : FIDGETS);
         send({ act, emote });
         idleUntil = now + 3000 + Math.random() * 3000;
+      } else if (Math.random() < PEEK_CHANCE && peekSpot() !== null) {
+        // يروح يطل من جنب الشاشة
+        targetX = peekSpot();
+        afterArrive = 'peek';
+        dir = targetX > x ? 1 : -1;
+        setState('walk');
       } else {
         walkTo(x + (Math.random() * 1200 - 600), 'idle');
       }
@@ -486,7 +540,7 @@ function revealChat() {
 
 function toggleChat() {
   if (chatOpen()) return chatWin.hide();
-  if (state === 'walk' || state === 'sleep') wake();
+  if (state === 'walk' || state === 'sleep' || state === 'peek') wake();
   positionChat();
   chatWin.show();
 }
@@ -494,8 +548,16 @@ function toggleChat() {
 function onBrainEvent(ev) {
   if (ev.type === 'session') sessionId = ev.id;
   if (ev.type === 'text') lastText = ev.text;
+  if (ev.type === 'tool' && ev.name !== 'mcp__deskpet__point') {
+    doing = DOING[ev.name] || '⚙️ شغال';
+    send();
+  }
   if (ev.type === 'done') {
     job = null;
+    doing = '';
+    mood = ev.error ? 'oops' : 'happy';
+    moodUntil = Date.now() + MOOD_MS;
+    setTimeout(send, MOOD_MS + 50); // التعبير يروح لما وقته يخلص
     for (const member of team) member.child.kill(); // الطلب اتوقف أو خلص: المساعدين مايكمّلوش لوحدهم
     if (spoken && !ev.error) speakOut(lastText); // نطق واحد للرد النهائي (حصة النطق اليومية محدودة)
     for (const answer of [...pending.values()]) answer(false);
@@ -548,7 +610,11 @@ function startToolServer() {
 function askPermission({ tool_name: tool, input }, res, done) {
   const id = ++permSeq;
   const close = () => pending.delete(id) && toChat({ type: 'permission-done', id });
+  const was = doing;
+  doing = '❓ مستني ردك';
   pending.set(id, (allow) => {
+    doing = job ? was : '';
+    send();
     close();
     done(say(JSON.stringify(allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'المستخدم رفض العملية دي' })));
   });
@@ -829,7 +895,7 @@ async function teamTool({ tasks }) {
   if (!list.length) return say('لازم شغلانة واحدة على الأقل للمساعدين');
   if (team.length) return say('المساعدين شغالين أصلاً.');
   const now = new Date();
-  const looks = ['mini', 'genie', 'fedora', 'boss', 'casual'].filter((id) => id !== settings.skin.replace('3d-', ''));
+  const looks = ['mini', 'genie', 'fedora', 'boss', 'casual'].filter((id) => id !== look().replace('3d-', ''));
   const a = area();
   const results = await Promise.all(list.map((t, i) => new Promise((resolve) => {
     const name = String(t.name || `مساعد ${i + 1}`).replace(/\s+/g, ' ').trim().slice(0, 30);
@@ -1270,6 +1336,7 @@ async function pickFolder() {
 const HELP = `**إزاي تستخدم بيلي**
 • كليك على الكاركتر: يفتح الشات أو يقفله. اكتب طلبك ودوس Enter.
 • اسحبه بالماوس لأي مكان على الشاشة.
+• الشكل: من القايمة ← الكاركتر تختار شكل ثابت، أو «تلقائي»: بدلة في المكتب، لبس البيت في البيت، وبيجامة بعد نص الليل. وهو شغال مكتوب فوق راسه بيعمل إيه.
 • كليك يمين عليه، أو كليك على أيقونته جنب الساعة: القايمة (الصلاحيات، الصوت، الشكل، الحجم، خروج).
 • بالصوت: ${HOTKEY.replace('Control', 'Ctrl')} أو زرار المايك في الشات. ولو النداء شغال (القايمة ← الصوت ← النداء) سقّف مرتين أو قول الكلمة، استنى النغمة الطالعة، وبعدين قول طلبك.
 • اللي قدامك: دوس ${LOOK_HOTKEY.replace('Control', 'Ctrl')} واسأله عن أي حاجة ظاهرة على الشاشة ("إيه ده؟"، "لخّصلي ده").
@@ -1339,6 +1406,7 @@ function menuTemplate() {
     {
       label: 'الكاركتر',
       submenu: [
+        { label: 'تلقائي (حسب المكان والوقت)', type: 'checkbox', checked: settings.skin === 'auto', click: () => { settings.skin = 'auto'; saveSettings(); send(); } },
         { label: 'شكل كرتون', submenu: skinItems('') },
         { label: 'شكل 3D', submenu: skinItems('3d-', [...LOOKS, ...ONLY_3D]) },
         { label: 'الحجم', submenu: setting('size', SIZES) },
@@ -1375,7 +1443,7 @@ function menuTemplate() {
           })),
         },
         { label: 'فولدر الشغل…', click: pickFolder },
-        { label: 'الجهاز ده', submenu: ['المكتب', 'البيت'].map((label) => ({ label, type: 'radio', checked: site() === label, click: () => { settings.place = label; saveSettings(); } })) },
+        { label: 'الجهاز ده', submenu: ['المكتب', 'البيت'].map((label) => ({ label, type: 'radio', checked: site() === label, click: () => { settings.place = label; saveSettings(); send(); } })) }, // send: الشكل التلقائي بيتغير مع المكان
         { type: 'separator' },
         { label: 'يشتغل مع فتح الويندوز', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin, click: (item) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: item.checked }) },
         { label: 'ملخص الصبح', type: 'checkbox', checked: settings.brief !== false, click: (item) => { settings.brief = item.checked; saveSettings(); } },
@@ -1651,6 +1719,8 @@ function ask(text, byVoice, auto = false) {
   }
   spoken = byVoice;
   lastText = '';
+  doing = THINKING;
+  moodUntil = 0;
   job = brain.ask({
     prompt,
     cwd: settings.cwd,
@@ -1691,7 +1761,7 @@ ipcMain.on('voice:clapped', called);
 ipcMain.on('voice:test', testVoice);
 ipcMain.on('voice:listening', (_e, on) => {
   listening = on;
-  if (on && (state === 'walk' || state === 'sleep')) wake(); // يقف يسمع
+  if (on && (state === 'walk' || state === 'sleep' || state === 'peek')) wake(); // يقف يسمع
   else send();
 });
 // التسجيل خلص: نحوّله لنص ونبعته كأنه اتكتب

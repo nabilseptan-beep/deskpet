@@ -8,6 +8,8 @@ const Pet3D = (() => {
   const { Scene, OrthographicCamera, WebGLRenderer, HemisphereLight, DirectionalLight, Group, Quaternion, Vector3, GLTFLoader } = THREE3;
   const canvas = document.getElementById('pet3d');
   const AX = new Vector3(1, 0, 0);
+  const AY = new Vector3(0, 1, 0);
+  const AZ = new Vector3(0, 0, 1);
   const FIX_YAW = -Math.PI / 2; // مجسمات Tripo بتطلع باصة ناحية X، بنلفّها تبص للكاميرا
   const HEIGHT = 250; // طول الكاركتر بوحدات الـviewBox (240×300)، وممكن الشكل يغيّره بـ height
   const FLOOR = 9; // الأرض: 300 - 291
@@ -18,13 +20,22 @@ const Pet3D = (() => {
   let raf = 0;
   let state = 'idle';
   let dir = 1;
+  let mood = ''; // تعبيره بجسمه: think / happy / oops / sleepy
+  let point = 0; // بيشاور على حاجة ناحية شمال الشاشة (-1) أو يمينها (1)
+  let gesture = ''; // حركة لمرة واحدة بالإيدين والراس، لحد gestureEnd
+  let gestureEnd = 0;
+  let ease = 1; // قد إيه العضم بيقرّب من وضعه الجديد في الفريم ده (1 = على طول)
   const pq = new Quaternion();
   const yq = new Quaternion();
   const q1 = new Quaternion();
   const q2 = new Quaternion();
+  const q3 = new Quaternion();
+  const qt = new Quaternion();
   const va = new Vector3();
   const vb = new Vector3();
   const rx = (a) => q1.setFromAxisAngle(AX, a);
+  // ميل لقدام + ميل على الجنب + لفّة يمين وشمال (للراس)
+  const lean = (pitch, roll, yaw) => rx(pitch).premultiply(q3.setFromAxisAngle(AZ, roll)).premultiply(q3.setFromAxisAngle(AY, yaw));
 
   // يلف العضمة فوق وضعها الأصلي، والزاوية محسوبة باتجاهات الكاركتر نفسه:
   // X شماله، Y فوق، Z قدامه
@@ -32,7 +43,8 @@ const Pet3D = (() => {
     bone.parent.getWorldQuaternion(pq);
     m.yaw.getWorldQuaternion(yq);
     pq.premultiply(yq.invert());
-    bone.quaternion.copy(pq).invert().multiply(q).multiply(pq).multiply(m.rest.get(bone));
+    qt.copy(pq).invert().multiply(q).multiply(pq).multiply(m.rest.get(bone));
+    bone.quaternion.slerp(qt, ease); // بينتقل للوضع الجديد بنعومة بدل ما ينط له
   }
 
   // دوران يودّي العضمة من اتجاه (ax,ay,az) لاتجاه (bx,by,bz) + لفّة حوالين نفسها
@@ -50,16 +62,68 @@ const Pet3D = (() => {
     const walk = state === 'walk';
     const work = state === 'work' || state === 'sit'; // قاعد على مكتبه = بيشتغل على خفيف
     const sleep = state === 'sleep';
+    const held = state === 'held';
+    const act = t < gestureEnd ? gesture : '';
+    const feel = sleep || held ? '' : mood;
     const ph = t * 9;
     const swing = walk && !fly ? 0.5 * Math.sin(ph) : 0;
 
-    setRot(m, rig.spine, rx(sleep ? 0.1 : work || walk ? 0.07 : 0));
-    setRot(m, rig.head, rx(sleep ? 0.5 + 0.03 * Math.sin(t * 1.5) : work ? 0.15 : 0.04 * Math.sin(t * 1.3)));
+    let nod = sleep ? (fly ? 0.5 : 0.7) + 0.03 * Math.sin(t * 1.5) : work ? 0.15 : 0.04 * Math.sin(t * 1.3);
+    let tilt = 0;
+    let turn = 0;
+    if (feel === 'think') {
+      nod = -0.12;
+      tilt = 0.16;
+    } else if (feel === 'happy') {
+      nod = -0.18;
+    } else if (feel === 'oops') {
+      nod = 0.06;
+      tilt = -0.22;
+    } else if (feel === 'sleepy' && !work) {
+      nod = 0.12 + 0.3 * Math.max(0, Math.sin(t * 0.9)) ** 3; // بينعس وراسه بتقع
+    }
+    if (act === 'nod') nod += 0.3 * Math.max(0, Math.sin(t * 10));
+    if (act === 'shake') turn = 0.4 * Math.sin(t * 14);
+    if (act === 'look') turn = 0.6 * Math.sin(t * 3.1);
+    setRot(m, rig.spine, rx(sleep ? (fly ? 0.1 : 0.3) : work || walk ? 0.07 : 0));
+    setRot(m, rig.head, lean(nod, tilt, turn));
 
     for (const { upper, fore, side: s } of rig.arms) {
       // في وضع الـT الدراع ممدود على X. u = اتجاه العضد، f = اتجاه الساعد
       let u, f;
-      if (work) {
+      if (held) {
+        // متشال: متعلق من إيديه
+        u = [0.4 * s, 0.9, 0];
+        f = [0.15 * s, 1, 0];
+      } else if (point === s) {
+        // بيشاور على حاجة جنبه
+        u = [s, 0.1, 0.3];
+        f = [s, 0.14, 0.25];
+      } else if (act === 'wave' && s > 0) {
+        u = [0.75, 0.5, 0.15];
+        f = [0.25 + 0.45 * Math.sin(t * 11), 1, 0.2];
+      } else if (act === 'stretch') {
+        u = [0.55 * s, 0.8, -0.15];
+        f = [0.75 * s, 0.65, -0.15];
+      } else if (act === 'dance') {
+        u = [0.7 * s, 0.1 + 0.5 * Math.sin(t * 8 + s * 1.2), 0.35];
+        f = [0.15 * s, 1, 0.3];
+      } else if (feel === 'think') {
+        // إيد على دقنه، والتانية ساندة كوعها
+        u = s > 0 ? [0.25, -0.75, 0.6] : [-0.2, -0.9, 0.35];
+        f = s > 0 ? [-0.7, 0.9, 0.45] : [0.95, 0.05, 0.4];
+      } else if (feel === 'happy') {
+        u = [0.55 * s, 0.8, 0.1];
+        f = [(0.3 + 0.12 * Math.sin(t * 13)) * s, 1, 0.05];
+      } else if (feel === 'oops') {
+        // مش عارف: كتافه وإيديه مفتوحة
+        u = [0.35 * s, -0.9, 0.15];
+        f = [0.95 * s, 0.3, 0.3];
+      } else if (sleep && !fly) {
+        // نايم على مكتبه: دراعاته مطبّقة قدامه
+        u = [0.3 * s, -0.5, 0.8];
+        f = [-0.85 * s, -0.05, 0.5];
+      } else if (work) {
         const tap = 0.08 * Math.sin(t * 14 + s);
         u = [0.1 * s, -0.8, 0.6];
         f = [-0.12 * s, -0.1 + tap, 1];
@@ -79,7 +143,10 @@ const Pet3D = (() => {
       setRot(m, fore, aim(u[0], u[1], u[2], f[0], f[1], f[2], 0.7 * s));
     }
     for (const l of rig.legs) {
-      if (fly) {
+      if (held) {
+        setRot(m, l.upper, rx(0.14 * Math.sin(t * 4 + l.side)));
+        setRot(m, l.lower, rx(0.25));
+      } else if (fly) {
         setRot(m, l.upper, rx((walk ? 0.45 : 0.12) + 0.05 * Math.sin(t * 2 + l.side)));
         setRot(m, l.lower, rx(0.35));
       } else {
@@ -105,6 +172,8 @@ const Pet3D = (() => {
       roll = walk ? Math.sin(t * 8) * 0.08 : 0;
       pitch = sleep ? 0.2 + 0.02 * Math.sin(t * 1.5) : 0;
     } else {
+      ease = 1 - Math.exp(-Math.max(0, t - m.at) * 12);
+      m.at = t;
       const swing = pose(m, t);
       if (m.cfg.float) {
         y = sleep ? 5 + Math.sin(t * 1.2) * 3 : 12 + Math.sin(t * 2) * 6;
@@ -238,7 +307,12 @@ const Pet3D = (() => {
     if (!m.cfg.rigid) {
       for (const mesh of meshes) if (mesh.isSkinnedMesh) dropFarWeights(mesh);
       m.rig = findRig(m);
+      // القياس وهو واقف وقفته العادية، مهما كان بيعمل إيه لحظة التحميل
+      const was = [state, mood, point, gestureEnd];
+      [state, mood, point, gestureEnd, ease] = ['idle', '', 0, 0, 1];
       pose(m, 0);
+      [state, mood, point, gestureEnd] = was;
+      m.at = 0;
     }
 
     // نقيس المجسم وهو واقف، ونظبط حجمه ومكانه على الأرض
@@ -261,9 +335,11 @@ const Pet3D = (() => {
     m.ready = true;
   }
 
-  function show(id, cfg, nextState, nextDir) {
+  function show(id, cfg, nextState, nextDir, nextMood = '', nextPoint = 0) {
     state = nextState;
     dir = nextDir;
+    mood = nextMood;
+    point = nextPoint;
     canvas.style.display = 'block';
     if (!renderer) init();
     if (!models.has(id)) {
@@ -282,5 +358,11 @@ const Pet3D = (() => {
     raf = 0;
   }
 
-  return { show, hide };
+  // حركة لمرة واحدة بالإيدين والراس (المجسمات اللي ليها عضم)، فوق حركة الجسم كله اللي في pet.css
+  function act(name) {
+    gesture = name;
+    gestureEnd = performance.now() / 1000 + (name === 'wave' ? 1.5 : 2.2);
+  }
+
+  return { show, hide, act };
 })();

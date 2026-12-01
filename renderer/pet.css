@@ -80,6 +80,14 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 /* وهو بيشاور: اللي بيقوله فوق راسه، ثابت ومن غير ما يتقطع على سطرين */
 #say { display: none; position: absolute; left: 0; right: 0; top: -20px; width: max-content; max-width: 236px; margin: 0 auto; padding: 2px 12px 4px; border-radius: 13px; background: #e5484d; color: #fff; font: 700 15px "Segoe UI", "Segoe UI Emoji", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 0 0 2px #fff; pointer-events: none; }
 #say.show { display: block; }
+/* بيعمل إيه دلوقتي: نفس مكان كلام التشويرة بس أبيض، وبيستخبى لو بيشاور */
+#doing { display: none; position: absolute; left: 0; right: 0; top: -20px; width: max-content; max-width: 236px; margin: 0 auto; padding: 2px 12px 4px; border-radius: 13px; background: #fff; color: #222; font: 700 15px "Segoe UI", "Segoe UI Emoji", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); pointer-events: none; }
+#doing.show { display: block; }
+#say.show ~ #doing { display: none; }
+/* حاجة المناسبة: واقفة على الأرض جنبه، ومش بتظهر وهو على مكتبه أو في الهوا */
+#occasion { position: absolute; left: 2px; bottom: 8px; width: 46px; font: 38px/1 "Segoe UI Emoji", sans-serif; text-align: center; pointer-events: none; filter: drop-shadow(0 0 1.2px rgba(255, 255, 255, 0.95)) drop-shadow(0 2px 2px rgba(0, 0, 0, 0.3)); }
+#occasion svg { display: block; width: 46px; }
+:is(.s-work, .s-sit, .s-sleep, .s-held, .air) #occasion { display: none; }
 .hop .pose, .hop #pet3d { animation: hop 0.45s ease-out; }
 .dir-l .flip { transform: scaleX(-1); transform-origin: 120px 150px; }
 
@@ -90,6 +98,15 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 
 /* اللي بيظهر ويختفي حسب الحالة */
 .eyes-closed, .only-sleep, .zz, .prop { display: none; }
+/* تعبيرات الوش: كل تعبير بيبدّل البق، وساعات العينين والحاجب */
+.only-happy, .only-think, .only-oops, .only-sleepy { display: none; }
+.m-happy .only-happy, .m-think .only-think, .m-oops .only-oops, .m-sleepy .only-sleepy { display: inline; }
+:is(.m-happy, .m-think, .m-oops) .mouth, .m-happy .eyes-open { display: none; }
+/* النعسان: جفونه نازلة، وبيتاوب كل شوية */
+@keyframes yawn { 0%, 76%, 100% { opacity: 0; } 83%, 94% { opacity: 1; } }
+.m-sleepy ellipse.only-sleepy { animation: yawn 7s ease-in-out infinite; }
+.m-think .eyes-open { transform: translate(3px, -3px); }
+.m-think .brow, .m-oops .brow { animation: none; transform: translateY(-6px); }
 .s-sleep .eyes-open, .s-sleep .hide-sleep { display: none; }
 .s-sleep .eyes-closed, .s-sleep .only-sleep, .s-sleep .zz { display: inline; }
 /* مكتبه (أو لابتوبه أو شاشته) بيظهر وهو بيشتغل، وهو قاعد عليه، وهو نايم عليه */

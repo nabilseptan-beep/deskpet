@@ -12,7 +12,11 @@ const HEAD = (shine = true) => `
 <path d="M169 92 C171 70 164 54 150 45 C159 60 161 76 160 92 Z" fill="#5A4636" opacity="0.4"/>
 ${shine ? '<ellipse cx="100" cy="52" rx="14" ry="5" fill="#FFFFFF" opacity="0.4" transform="rotate(-18 100 52)"/>' : ''}
 <path d="M70 92 C70 128 90 150 120 150 C150 150 170 128 170 92 L161 97 C160 107 154 113 146 114 C140 105 130 103 120 107 C110 103 100 105 94 114 C86 113 80 107 79 97 Z" fill="#1B1716"/>
-<path d="M109 121 q11 6 22 -2" fill="none" stroke="#C98672" stroke-width="3.5" stroke-linecap="round"/>
+<path class="mouth" d="M109 121 q11 6 22 -2" fill="none" stroke="#C98672" stroke-width="3.5" stroke-linecap="round"/>
+<path class="only-happy" d="M105 118 q15 15 30 0 z" fill="#7A3B2E" stroke="#C98672" stroke-width="3" stroke-linejoin="round"/>
+<path class="only-think" d="M113 123 h13" fill="none" stroke="#C98672" stroke-width="3.5" stroke-linecap="round"/>
+<path class="only-oops" d="M107 123 q4.5 -6 9 0 q4.5 6 9 0 q4.5 -6 9 0" fill="none" stroke="#C98672" stroke-width="3.5" stroke-linecap="round"/>
+<ellipse class="only-sleepy" cx="120" cy="123" rx="5.5" ry="6.5" fill="#7A3B2E" stroke="#C98672" stroke-width="2.5"/>
 <path d="M112 139 l1 5 M124 141 l0 5 M131 138 l1 5" fill="none" stroke="#9AA0A8" stroke-width="1.5" stroke-linecap="round"/>
 <ellipse cx="120" cy="98" rx="7" ry="5" fill="#D9A47E"/>
 <g class="eyes-open">
@@ -22,6 +26,9 @@ ${shine ? '<ellipse cx="100" cy="52" rx="14" ry="5" fill="#FFFFFF" opacity="0.4"
 <circle cx="142" cy="83" r="1.8" fill="#FFFFFF"/>
 </g>
 <path class="eyes-closed" d="M93 86 q7 5 14 0 M133 86 q7 5 14 0" fill="none" stroke="#2A1B14" stroke-width="3" stroke-linecap="round"/>
+<path class="only-happy" d="M93 88 q7 -9 14 0 M133 88 q7 -9 14 0" fill="none" stroke="#2A1B14" stroke-width="3.5" stroke-linecap="round"/>
+<path class="only-sleepy" d="M92 76 h16 v9 h-16 z M132 76 h16 v9 h-16 z" fill="#EABF9B"/>
+<path class="only-oops" d="M163 58 q6 9 0 14 q-6 -5 0 -14 z" fill="#6CB8F0" stroke="#FFFFFF" stroke-width="1"/>
 <path d="M88 74 q12 -6 24 0" fill="none" stroke="#1B1716" stroke-width="6" stroke-linecap="round"/>
 <path class="brow" d="M128 71 q12 -8 24 -1" fill="none" stroke="#1B1716" stroke-width="6" stroke-linecap="round"/>`;
 
@@ -196,6 +203,7 @@ ${HEAD()}
   '3d-astro': { is3d: true, float: true, prop: 'holo', body: HIT3D },
   '3d-zeus': { is3d: true, prop: 'desk', body: HIT3D },
   '3d-thor': { is3d: true, prop: 'desk', body: HIT3D },
+  '3d-pajama': { is3d: true, prop: 'desk', body: HIT3D },
 
   astro: {
     float: true,
@@ -246,3 +254,13 @@ const PROPS = `
 <rect x="132" y="170" width="92" height="58" rx="8" fill="none" stroke="#7DE8FF" stroke-width="2"/>
 <path class="blink" d="M144 186 H200 M144 199 H212 M144 212 H186" fill="none" stroke="#E6FDFF" stroke-width="4" stroke-linecap="round"/>
 </g>`;
+
+// حاجة صغيرة بتقف جنبه في المناسبات (pet.js بيرسمها في #occasion)
+const OCCASIONS = {
+  // فانوس رمضان
+  lantern: '<svg viewBox="0 0 46 76" xmlns="http://www.w3.org/2000/svg"><path d="M23 2 v8" stroke="#8A6A1C" stroke-width="2"/><circle cx="23" cy="4" r="3" fill="none" stroke="#C9971F" stroke-width="2"/><path d="M14 18 L23 9 L32 18 Z" fill="#C9971F"/><rect x="11" y="18" width="24" height="5" rx="2" fill="#E0B13A"/><path d="M12 23 L8 52 L38 52 L34 23 Z" fill="#FFD76A"/><path d="M12 23 L8 52 M34 23 L38 52 M23 23 V52 M17.5 23 L15.5 52 M28.5 23 L30.5 52" stroke="#C9971F" stroke-width="1.6" fill="none"/><path d="M10 37 H36" stroke="#C9971F" stroke-width="1.6"/><ellipse cx="23" cy="40" rx="5" ry="8" fill="#FF9B2F" opacity="0.85"/><rect x="7" y="52" width="32" height="5" rx="2" fill="#E0B13A"/><path d="M12 57 L16 68 H30 L34 57 Z" fill="#C9971F"/><rect x="13" y="68" width="20" height="4" rx="2" fill="#8A6A1C"/></svg>',
+  // علم الإمارات على سارية (عيد الاتحاد)
+  flag: '<svg viewBox="0 0 46 76" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="4" width="3" height="68" rx="1.5" fill="#8C8C8C"/><ellipse cx="7.5" cy="72" rx="7" ry="3" fill="#6E6E6E"/><rect x="9" y="6" width="34" height="8" fill="#00843D"/><rect x="9" y="14" width="34" height="8" fill="#FFFFFF"/><rect x="9" y="22" width="34" height="8" fill="#000000"/><rect x="9" y="6" width="9" height="24" fill="#EF3340"/></svg>',
+  balloons: '🎈',
+  party: '🎉',
+};

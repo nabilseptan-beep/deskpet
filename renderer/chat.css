@@ -47,3 +47,21 @@ pre { margin: 4px 0; padding: 8px 10px; white-space: pre-wrap; text-align: start
 #mic svg { display: block; }
 .listening #mic { border-color: #e5484d; background: #e5484d; color: #fff; animation: pulse 1.2s ease-in-out infinite; }
 .ask input { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 6px 9px; border: 1px solid #d0cbbf; border-radius: 8px; outline: none; font: 12px Consolas, monospace; }
+
+/* ويندوز على الوضع الغامق: الشات غامق معاه */
+@media (prefers-color-scheme: dark) {
+  html, body { color: #e6e8ee; }
+  #card { background: #1e2129; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6); }
+  header, #composer { border-color: #2e323d; }
+  #meta, header button, .tool, #typing, .ask .row { color: #9aa0ad; }
+  header button:hover { background: #2a2e38; color: #e6e8ee; }
+  #log:empty::before { color: #6f7685; }
+  #log::-webkit-scrollbar-thumb { background: #3a3f4c; }
+  .note { color: #ff9c85; }
+  .alert { background: #4a3c12; color: #ffe9a8; }
+  code, pre { background: #2a2e38; }
+  .ask { border-color: #8a6a1c; background: #2b2616; }
+  .ask pre, .ask button, .ask input, #input { border-color: #3a3f4c; background: #262a33; color: #e6e8ee; }
+  .ask .yes { border-color: #2f9e5b; background: #2f9e5b; color: #fff; }
+  #mic { border-color: #3a3f4c; background: #262a33; color: #9aa0ad; }
+}
